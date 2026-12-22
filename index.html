@@ -459,7 +459,7 @@ if(m==='eco')document.documentElement.classList.add('mode-eco');}catch(e){}})();
 <script src="https://accounts.google.com/gsi/client" async></script>
 <script>
 "use strict";
-const APP_VERSION='雙模式 2026-12-22';
+const APP_VERSION='雙模式 2026-12-22b';
 /* =========================================================================
    TWO MODES, FULLY SEPARATE
    Each mode has its OWN settings, Dropbox/Google login, database and records.
@@ -512,6 +512,12 @@ function saveSet(){localStorage.setItem(SET_KEY,JSON.stringify(settings));}
 const TOK_KEY=MODE.ns+'.tokens';
 let tokens=JSON.parse(localStorage.getItem(TOK_KEY)||'{}'); // {dropboxRefresh, gFolderId, dropboxAccess, dropboxExp}
 function saveTok(){localStorage.setItem(TOK_KEY,JSON.stringify(tokens));}
+window.addEventListener('storage',e=>{
+  try{
+    if(e.key===TOK_KEY){ tokens=JSON.parse(e.newValue||'{}'); if(typeof refreshDots==='function')refreshDots(); }
+    else if(e.key===SET_KEY){ const keep={regionMode:settings.regionMode}; settings=Object.assign({},defaults,JSON.parse(e.newValue||'{}'),keep); if(!MODE.items)settings.itemScan=false; if(typeof refreshDots==='function')refreshDots(); }
+  }catch(_){}
+});
 
 /* ---------- IndexedDB for recordings ---------- */
 let db;
@@ -1548,8 +1554,8 @@ async function dropboxConnect(){
   if(!settings.dAppKey){toast('請先填入 Dropbox App key');return;}
   const {verifier,challenge}=await pkce();
   const state=MODE.key+':'+b64url(crypto.getRandomValues(new Uint8Array(16)).buffer);
-  sessionStorage.setItem(MODE.ns+'.dbx_verifier',verifier);
-  sessionStorage.setItem(MODE.ns+'.dbx_state',state);
+  // localStorage (shared by all tabs of this site): Android often returns from Dropbox in a NEW tab
+  try{ localStorage.setItem(MODE.ns+'.dbx_pending',JSON.stringify({verifier,state,t:Date.now()})); }catch(_){}
   settings.dAppKey=$('dAppKey').value.trim(); saveSet();
   const u=new URL('https://www.dropbox.com/oauth2/authorize');
   u.searchParams.set('client_id',settings.dAppKey);
@@ -1564,11 +1570,14 @@ async function dropboxConnect(){
 async function dropboxHandleRedirect(){
   const p=new URLSearchParams(location.search);
   const code=p.get('code'); if(!code){ if(p.get('error')){ history.replaceState({},'',redirectUri()); toast('Dropbox 連結已取消'); } return; }
-  const verifier=sessionStorage.getItem(MODE.ns+'.dbx_verifier');
-  const want=sessionStorage.getItem(MODE.ns+'.dbx_state');
+  let pend=null; try{ pend=JSON.parse(localStorage.getItem(MODE.ns+'.dbx_pending')||'null'); }catch(_){}
   history.replaceState({},'',redirectUri());
-  sessionStorage.removeItem(MODE.ns+'.dbx_verifier'); sessionStorage.removeItem(MODE.ns+'.dbx_state');
-  if(!verifier||!settings.dAppKey||!want||p.get('state')!==want){ toast('Dropbox 連結失敗，請在「'+MODE.name+'」模式重新按「連結 Dropbox」'); return; }
+  try{ localStorage.removeItem(MODE.ns+'.dbx_pending'); }catch(_){}
+  const fresh=pend&&pend.verifier&&pend.state&&(Date.now()-(pend.t||0))<30*60*1000;
+  if(!fresh){ toast('Dropbox 連結逾時或已用過，請在「'+MODE.name+'」模式重新按「連結 Dropbox」'); return; }
+  if(p.get('state')!==pend.state){ toast('Dropbox 連結驗證不符，請在「'+MODE.name+'」模式重新按「連結 Dropbox」'); return; }
+  if(!settings.dAppKey){ toast('找不到 Dropbox App key，請在「'+MODE.name+'」模式的設定重新填寫'); return; }
+  const verifier=pend.verifier;
   try{
     const body=new URLSearchParams({code,grant_type:'authorization_code',client_id:settings.dAppKey,code_verifier:verifier,redirect_uri:redirectUri()});
     const r=await fetch('https://api.dropboxapi.com/oauth2/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
@@ -2214,7 +2223,15 @@ $('btnConnectG').onclick=async()=>{
   try{ await gToken(true); settings.gEnabled=true; saveSet(); toast('Google 已連結'); openDrawer(); }
   catch(e){ toast('Google 連結失敗：'+(e.message||e)); }
 };
-$('btnConnectD').onclick=()=>{ settings.dAppKey=$('dAppKey').value.trim(); settings.dFolder=$('dFolder').value.trim()||MODE.defFolder; saveSet(); dropboxConnect(); };
+$('btnConnectD').onclick=()=>{
+  const key=$('dAppKey').value.replace(/\s+/g,'');
+  $('dAppKey').value=key;
+  if(!/^[a-z0-9]{15}$/.test(key)){
+    const why=!key?'還沒填 App key':`你填的是 ${key.length} 個字元${/[^a-z0-9]/.test(key)?'，而且含有大寫或符號':''}`;
+    if(!confirm(`Dropbox 的 App key 通常是 15 個小寫英文和數字，${why}。\n\n請到 dropbox.com/developers/apps → 你的 App → Settings，用「複製」把 App key 貼過來（不是 App secret）。\n\n確定還是要用這個 key 連結嗎？`))return;
+  }
+  settings.dAppKey=key; settings.dFolder=$('dFolder').value.trim()||MODE.defFolder; saveSet(); dropboxConnect();
+};
 $('btnTestD').onclick=async()=>{
   if(!tokens.dropboxRefresh){ toast('請先連結 Dropbox'); return; }
   const btn=$('btnTestD'); const old=btn.textContent; btn.textContent='測試中…';
