@@ -1,0 +1,2370 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="包貨錄影" />
+<meta name="theme-color" content="#0c0f14" />
+<title>包貨錄影・雙模式</title>
+<script>
+/* pick the mode's colours before first paint (same rule as resolveMode() below) */
+(function(){try{var m=(new URLSearchParams(location.search).get('state')||'').split(':')[0];
+if(m!=='eco'&&m!=='std'){m=localStorage.getItem('packcombo.mode');}
+if(m==='eco')document.documentElement.classList.add('mode-eco');}catch(e){}})();
+</script>
+<style>
+  :root{
+    --bg:#0c0f14;          /* viewfinder near-black */
+    --panel:#141922;
+    --panel-2:#1c222d;
+    --line:#2a3340;
+    --ink:#e8edf4;
+    --ink-dim:#8e9bad;
+    --scan:#b6f33a;        /* scanner lime — the signature accent */
+    --scan-deep:#7bc20f;
+    --rec:#ff4136;         /* recording red */
+    --ok:#36d399;
+    --warn:#ffb020;
+    --mono:'SF Mono','Roboto Mono',ui-monospace,'Cascadia Mono','Menlo',monospace;
+    --sans:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans TC',Roboto,sans-serif;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:var(--sans);overscroll-behavior:none}
+  body{display:flex;flex-direction:column;height:100dvh;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+  button{font-family:inherit;cursor:pointer;border:none;color:inherit;background:none}
+
+  /* ---- top bar ---- */
+  header{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+  .brand{display:flex;align-items:center;gap:9px;font-weight:800;letter-spacing:.5px}
+  .brand .mark{width:20px;height:20px;border:2px solid var(--scan);border-radius:4px;position:relative}
+  .brand .mark::after{content:"";position:absolute;left:2px;right:2px;top:7px;height:2px;background:var(--scan);box-shadow:0 4px 0 var(--scan),0 -4px 0 var(--scan)}
+  .brand small{font-family:var(--mono);font-weight:500;color:var(--ink-dim);font-size:11px;letter-spacing:1px}
+  .spacer{flex:1}
+  .dot{font-family:var(--mono);font-size:11px;font-weight:700;display:inline-flex;align-items:center;gap:5px;padding:5px 9px;border:1px solid var(--line);border-radius:999px;color:var(--ink-dim)}
+  .dot i{width:7px;height:7px;border-radius:50%;background:var(--ink-dim);display:inline-block}
+  .dot.on{color:var(--ink);border-color:var(--scan-deep)}
+  .dot.on i{background:var(--scan);box-shadow:0 0 8px var(--scan)}
+  .gear{width:44px;height:44px;border-radius:11px;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:20px;background:var(--panel-2);flex:none}
+
+  /* ---- stage ---- */
+  main{flex:1;position:relative;overflow:hidden;display:flex;flex-direction:column}
+  #stage{flex:1;position:relative;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  video,#canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+  #canvas{display:none}
+
+  .idle-hint{position:relative;z-index:2;text-align:center;padding:24px;max-width:340px}
+  .idle-hint .big{font-size:19px;font-weight:700;margin:0 0 8px}
+  .idle-hint p{color:var(--ink-dim);font-size:14px;line-height:1.6;margin:0}
+
+  /* scanner reticle */
+  .reticle{position:absolute;z-index:3;left:50%;top:44%;transform:translate(-50%,-50%);width:86%;max-width:420px;aspect-ratio:1.1/1;pointer-events:none;border-radius:16px;box-shadow:0 0 0 9999px rgba(0,0,0,.42)}
+  .reticle::before,.reticle::after,.reticle b,.reticle i{content:"";position:absolute;width:38px;height:38px;border:4px solid var(--scan);filter:drop-shadow(0 0 6px rgba(182,243,58,.6))}
+  .reticle::before{top:0;left:0;border-right:0;border-bottom:0;border-radius:6px 0 0 0}
+  .reticle::after{top:0;right:0;border-left:0;border-bottom:0;border-radius:0 6px 0 0}
+  .reticle b{bottom:0;left:0;border-right:0;border-top:0;border-radius:0 0 0 6px}
+  .reticle i{bottom:0;right:0;border-left:0;border-top:0;border-radius:0 0 6px 0}
+  .scanline{position:absolute;left:6%;right:6%;height:2px;background:var(--scan);box-shadow:0 0 10px 2px var(--scan);animation:sweep 2.2s ease-in-out infinite}
+  @keyframes sweep{0%,100%{top:8%}50%{top:90%}}
+
+  /* recording overlay (also burned into video via canvas) */
+  .rec-badge{position:absolute;z-index:4;top:14px;left:14px;display:flex;align-items:center;gap:8px;background:rgba(0,0,0,.55);backdrop-filter:blur(4px);padding:7px 12px;border-radius:999px;font-family:var(--mono);font-weight:700;font-size:13px}
+  .rec-badge .blink{width:11px;height:11px;border-radius:50%;background:var(--rec);animation:blink 1s steps(2) infinite}
+  @keyframes blink{50%{opacity:.15}}
+  .order-tag{position:absolute;z-index:4;top:14px;right:14px;background:rgba(0,0,0,.55);backdrop-filter:blur(4px);padding:7px 12px;border-radius:8px;font-family:var(--mono);font-weight:700;font-size:13px;color:var(--scan);max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  /* scanned result chip */
+  .scanned{position:absolute;z-index:4;left:50%;bottom:18px;transform:translateX(-50%);text-align:center;width:88%}
+  .scanned .lbl{font-family:var(--mono);font-size:11px;letter-spacing:2px;color:var(--scan);margin-bottom:4px}
+  .scanned .no{font-family:var(--mono);font-size:26px;font-weight:800;word-break:break-all;background:rgba(0,0,0,.5);padding:8px 14px;border-radius:10px;border:1px solid var(--scan-deep)}
+
+  /* ---- control dock ---- */
+  .dock{background:var(--panel);border-top:1px solid var(--line);padding:14px 16px calc(14px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
+  .row{display:flex;gap:10px}
+  .btn{flex:1;border-radius:14px;padding:16px;font-size:16px;font-weight:800;letter-spacing:.5px;display:flex;align-items:center;justify-content:center;gap:8px;border:1px solid var(--line);background:var(--panel-2);transition:transform .06s ease,filter .15s}
+  .btn:active{transform:scale(.985)}
+  .btn[disabled]{opacity:.4;pointer-events:none}
+  .btn.primary{background:var(--scan);color:#0a0d06;border-color:var(--scan)}
+  .btn.rec{background:var(--rec);color:#fff;border-color:var(--rec)}
+  .btn.ghost{background:transparent}
+  .btn .ic{font-size:19px}
+  .status{font-family:var(--mono);font-size:12.5px;color:var(--ink-dim);text-align:center;min-height:16px}
+  .status b{color:var(--ink)}
+
+  /* ---- history ---- */
+  .tabbar{display:flex;border-top:1px solid var(--line);background:var(--panel)}
+  .tabbar button{flex:1;padding:11px;font-size:12px;font-weight:700;color:var(--ink-dim);letter-spacing:1px;font-family:var(--mono);border-top:2px solid transparent}
+  .tabbar button.active{color:var(--scan);border-top-color:var(--scan)}
+  #historyView{display:none;flex:1;overflow:auto;background:var(--bg);padding:12px 14px}
+  .rec-item{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}
+  .rec-item .head{display:flex;align-items:center;gap:10px}
+  .batch-bar{display:flex;align-items:center;gap:10px;background:#2a2410;border:1px solid #5e4a1c;border-radius:12px;padding:12px 14px;margin-bottom:12px}
+  .filter-row{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+  .fchip{font-family:var(--mono);font-size:12px;font-weight:700;padding:9px 13px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink-dim)}
+  .fchip.on{background:var(--scan);color:#0a0d06;border-color:var(--scan)}
+  .fchip.check{margin-left:auto;background:var(--panel-2);color:var(--ink);border-color:var(--line)}
+  .fchip.clean{background:var(--panel-2);color:var(--warn);border-color:#5e4a1c}
+  .storage-line{font-family:var(--mono);font-size:11.5px;color:var(--ink-dim);margin:-4px 2px 12px}
+  .storage-line.warn{color:var(--warn)}
+  .storage-line b{color:var(--ink)}
+  .batch-bar.ok{background:#13241c;border-color:#1f5e44}
+  .batch-txt{flex:1;font-family:var(--mono);font-size:13px;font-weight:700;color:var(--warn)}
+  .batch-bar.ok .batch-txt{color:var(--ok)}
+  .batch-txt b{color:var(--ink)}
+  #batchRetry{font-family:var(--sans);font-weight:800;font-size:13px;padding:11px 14px;border-radius:10px;border:none;background:var(--scan);color:#0a0d06;flex:none}
+  .rec-item .no{font-family:var(--mono);font-weight:800;font-size:15px;flex:1;word-break:break-all}
+  .rec-item .meta{font-family:var(--mono);font-size:11px;color:var(--ink-dim);margin-top:4px}
+  .badges{display:flex;gap:6px;margin-top:9px;flex-wrap:wrap}
+  .badge{font-family:var(--mono);font-size:10.5px;font-weight:700;padding:4px 8px;border-radius:6px;border:1px solid var(--line);color:var(--ink-dim);display:inline-flex;gap:5px;align-items:center}
+  .badge.ok{color:var(--ok);border-color:#1f5e44}
+  .badge.err{color:var(--rec);border-color:#5e2420}
+  .badge.up{color:var(--warn);border-color:#5e4a1c}
+  .rec-actions{display:flex;gap:8px;margin-top:11px}
+  .err-msg{margin-top:9px;font-family:var(--mono);font-size:11px;line-height:1.5;color:#ff8b82;background:#2a1614;border:1px solid #5e2420;border-radius:8px;padding:8px 10px;word-break:break-all}
+  .rec-actions button{flex:1;font-family:var(--mono);font-size:12px;font-weight:700;padding:9px;border-radius:9px;border:1px solid var(--line);background:var(--panel-2)}
+  .rec-actions .del{color:var(--rec);border-color:#3a2522}
+  .rec-actions .view{background:var(--scan);color:#0a0d06;border-color:var(--scan);font-size:13px}
+  /* video player overlay */
+  .player{position:fixed;inset:0;z-index:55;background:#000;transform:translateY(100%);transition:transform .28s cubic-bezier(.2,.8,.2,1);display:flex;flex-direction:column;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+  .player.open{transform:translateY(0)}
+  .player-bar{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);background:var(--panel);min-height:60px}
+  #closePlayer{display:flex;align-items:center;gap:7px;font-family:var(--sans);font-weight:800;font-size:16px;color:#0a0d06;background:var(--scan);border:none;border-radius:12px;padding:13px 18px;flex:none}
+  .player-title{flex:1;font-family:var(--mono);font-weight:800;font-size:14px;color:var(--scan);word-break:break-all;text-align:right}
+  .player-body{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#000}
+  .player-body video{width:100%;height:100%;object-fit:contain;background:#000}
+  .big-play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:82px;height:82px;border-radius:50%;background:rgba(0,0,0,.55);border:2px solid var(--scan);color:var(--scan);font-size:32px;display:flex;align-items:center;justify-content:center;z-index:5;padding-left:5px}
+  .player-err{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:6;text-align:center;color:#ff8b82;font-weight:800;font-size:15px;line-height:1.7;padding:16px}
+  .player-seek{display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--panel);border-top:1px solid var(--line);font-family:var(--mono);font-size:12px;color:var(--ink-dim)}
+  .player-seek input[type=range]{flex:1;accent-color:var(--scan);height:28px}
+  .player-actions{display:flex;gap:10px;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line)}
+  .player-actions button{flex:1;font-family:var(--sans);font-weight:800;font-size:15px;padding:16px;border-radius:12px;border:1px solid var(--line);background:var(--panel-2);color:var(--ink)}
+  .player-actions .done{background:var(--scan);color:#0a0d06;border-color:var(--scan)}
+  .empty{text-align:center;color:var(--ink-dim);padding:48px 20px;font-size:14px;line-height:1.7}
+
+  /* ---- settings drawer ---- */
+  .scrim{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:40;display:none}
+  .drawer{position:fixed;inset:0;z-index:50;background:var(--bg);transform:translateY(100%);transition:transform .28s cubic-bezier(.2,.8,.2,1);display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
+  .drawer.open{transform:translateY(0)}
+  .drawer header{position:sticky;top:0}
+  .drawer .body{flex:1;overflow:auto;padding:16px 16px 40px}
+  .field{margin-bottom:18px}
+  .field label{display:block;font-weight:700;font-size:14px;margin-bottom:6px}
+  .field .hint{font-size:12px;color:var(--ink-dim);line-height:1.55;margin:0 0 8px}
+  .field input[type=text]{width:100%;background:var(--panel-2);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:12px;font-family:var(--mono);font-size:13px}
+  .field input::placeholder{color:#5b6878}
+  .toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:12px}
+  .toggle .t-txt{font-size:14px;font-weight:600}
+  .toggle .t-sub{font-size:11.5px;color:var(--ink-dim);margin-top:2px}
+  .sw{width:48px;height:28px;border-radius:999px;background:var(--line);position:relative;flex:none;transition:background .15s}
+  .sw::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:left .15s}
+  .sw.on{background:var(--scan-deep)}
+  .sw.on::after{left:23px}
+  .connect-row{display:flex;gap:10px;margin-top:8px}
+  .connect-row button{flex:1;padding:13px;border-radius:11px;font-weight:800;font-size:14px;border:1px solid var(--line);background:var(--panel-2)}
+  .connect-row button.linked{background:#13241c;border-color:#1f5e44;color:var(--ok)}
+  .sect{font-family:var(--mono);font-size:11px;letter-spacing:2px;color:var(--scan);margin:6px 0 14px;text-transform:uppercase}
+  .urlbox{display:flex;gap:8px;align-items:center;background:var(--panel-2);border:1px dashed var(--line);border-radius:10px;padding:10px 12px;margin-top:6px}
+  .urlbox code{font-family:var(--mono);font-size:11.5px;color:var(--scan);flex:1;word-break:break-all}
+  .urlbox button{font-family:var(--mono);font-size:11px;font-weight:700;padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel);flex:none}
+  details.guide{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:0 14px;margin-bottom:16px}
+  details.guide summary{padding:14px 0;font-weight:700;font-size:14px;cursor:pointer;list-style:none}
+  details.guide summary::-webkit-details-marker{display:none}
+  details.guide summary::before{content:"＋ ";color:var(--scan);font-weight:800}
+  details.guide[open] summary::before{content:"－ "}
+  details.guide ol{margin:0 0 14px;padding-left:20px;font-size:13px;color:var(--ink-dim);line-height:1.75}
+  details.guide ol b{color:var(--ink)}
+  .save-bar{position:sticky;bottom:0;background:var(--panel);border-top:1px solid var(--line);padding:12px 16px calc(12px + env(safe-area-inset-bottom))}
+  .save-bar button{width:100%;background:var(--scan);color:#0a0d06;font-weight:800;font-size:16px;padding:15px;border-radius:13px}
+
+  /* toast */
+  #toast{position:fixed;left:50%;bottom:calc(90px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(20px);background:#000;border:1px solid var(--line);color:var(--ink);font-size:13px;font-weight:600;padding:11px 18px;border-radius:999px;z-index:60;opacity:0;transition:.25s;pointer-events:none;max-width:90%;text-align:center}
+  #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .focus-ring{position:fixed;width:74px;height:74px;margin:-37px 0 0 -37px;border:2px solid var(--scan);border-radius:10px;z-index:30;pointer-events:none;opacity:0;box-shadow:0 0 10px rgba(182,243,58,.5)}
+  .focus-ring.go{animation:focusPop .7s ease-out}
+  @keyframes focusPop{0%{opacity:1;transform:scale(1.5)}60%{opacity:1;transform:scale(1)}100%{opacity:0;transform:scale(1)}}
+  /* ---- region (南北區) ---- */
+  .region-row{display:flex;gap:10px}
+  .rgn{flex:1;padding:14px;border-radius:14px;font-size:20px;font-weight:900;letter-spacing:2px;border:2px solid var(--line);background:var(--panel-2);color:var(--ink-dim)}
+  .rgn.n.on{background:#1e6fd9;border-color:#3aa0ff;color:#fff}
+  .rgn.s.on{background:#e8701f;border-color:#ff8a3d;color:#fff}
+  .region-tag{position:absolute;z-index:4;top:56px;left:14px;font-size:22px;font-weight:900;letter-spacing:2px;padding:6px 16px;border-radius:10px;color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.4)}
+  .region-tag.N{background:#1e6fd9}
+  .region-tag.S{background:#e8701f}
+  .rbadge{font-family:var(--sans);font-size:12px;font-weight:900;padding:3px 9px;border-radius:6px;color:#fff;flex:none}
+  .rbadge.N{background:#1e6fd9}
+  .rbadge.S{background:#e8701f}
+
+  /* ---- item capture feed (during recording) ---- */
+  .item-feed{position:absolute;z-index:4;left:14px;top:56px;max-width:72%;display:flex;flex-direction:column;gap:5px;pointer-events:none}
+  .item-feed .cnt{align-self:flex-start;background:rgba(0,0,0,.6);backdrop-filter:blur(4px);border:1px solid var(--scan-deep);border-radius:10px;padding:6px 12px;font-family:var(--mono);font-size:14px;font-weight:700}
+  .item-feed .cnt b{color:var(--scan);font-size:20px}
+  .item-row{align-self:flex-start;background:rgba(0,0,0,.55);border-radius:8px;padding:5px 10px;font-family:var(--mono);font-size:12px;font-weight:700;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .item-row.new{color:#0a0d06;background:var(--scan)}
+  .item-row.dup{color:#fff;background:var(--rec)}
+  .item-row.err{color:#ff8b82}
+  .shot-flash{position:absolute;inset:0;z-index:5;pointer-events:none;border:8px solid var(--scan);opacity:0}
+  .shot-flash.go{animation:shot .5s ease-out}
+  .shot-flash.dup{border-color:var(--rec)}
+  @keyframes shot{0%{opacity:1;background:rgba(255,255,255,.35)}30%{background:rgba(255,255,255,0)}100%{opacity:0}}
+
+  /* ---- history search / hits ---- */
+  .hsearch-wrap{position:sticky;top:-12px;margin:-12px -14px 12px;padding:12px 14px 0;background:var(--bg);z-index:3}
+  #hSearch{width:100%;background:var(--panel-2);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:12px;font-family:var(--mono);font-size:14px}
+  #hSearch::placeholder{color:#5b6878}
+  .hits{margin-top:9px;display:flex;flex-wrap:wrap;gap:6px}
+  .hits button{font-family:var(--mono);font-size:11.5px;font-weight:700;padding:6px 9px;border-radius:7px;border:1px solid var(--scan-deep);background:#1a2410;color:var(--scan)}
+  .rec-actions .photos{background:var(--panel-2);color:var(--scan);border-color:var(--scan-deep);font-size:13px}
+
+  /* ---- photo gallery ---- */
+  #player{z-index:58}
+  .gallery{z-index:56}
+  #closeGallery{display:flex;align-items:center;gap:7px;font-family:var(--sans);font-weight:800;font-size:16px;color:#0a0d06;background:var(--scan);border:none;border-radius:12px;padding:13px 18px;flex:none}
+  .gal-body{flex:1;min-height:0;overflow:auto;padding:12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;align-content:start;background:var(--bg)}
+  .gal-cell{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden;text-align:left;padding:0;color:var(--ink)}
+  .gal-cell.dup{border-color:var(--rec)}
+  .gal-cell .ph{width:100%;aspect-ratio:4/3;background:#000;display:flex;align-items:center;justify-content:center;color:var(--ink-dim);font-size:12px;overflow:hidden}
+  .gal-cell img{width:100%;height:100%;object-fit:cover;display:block}
+  .gal-cell .cap{padding:7px 9px;font-family:var(--mono);font-size:11px;line-height:1.5}
+  .gal-cell .cap b{color:var(--scan);font-size:12px;word-break:break-all}
+  .gal-cell .cap .w{color:#ff8b82}
+  .photo-view{position:fixed;inset:0;z-index:57;background:#000;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+  .photo-view .pv-body{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;color:var(--ink-dim)}
+  .photo-view img{max-width:100%;max-height:100%;object-fit:contain}
+  .pv-cap{padding:10px 16px;background:var(--panel);border-top:1px solid var(--line);font-family:var(--mono);font-size:12.5px;line-height:1.6;word-break:break-all}
+  .pv-cap b{color:var(--scan)}
+  .pv-cap .w{color:#ff8b82;font-weight:700}
+  /* ---- two modes: each has its own colour so nobody records in the wrong one ---- */
+  html.mode-eco{--scan:#3fd5ff;--scan-deep:#1a9cc4}
+  .modebar{display:flex;gap:8px;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+  .mbtn{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:10px 6px;border-radius:12px;border:2px solid var(--line);background:var(--panel-2);color:var(--ink-dim);font-weight:800;font-size:14px;line-height:1.25}
+  .mbtn.std{--mc:#b6f33a;border-color:#4a6418}
+  .mbtn.eco{--mc:#3fd5ff;border-color:#185a6e}
+  .mbtn.on{background:var(--mc);border-color:var(--mc);color:#0a0d06}
+  .mbtn[disabled]{opacity:.45}
+  .mcnt{font-family:var(--mono);font-size:11px;font-weight:700}
+  .mcnt:empty{display:none}
+  .mbtn:not(.on) .mcnt{color:var(--warn)}
+  .mode-note{background:var(--panel);border:2px solid var(--scan-deep);border-radius:12px;padding:12px 14px;margin-bottom:18px;font-size:13px;line-height:1.6}
+  .mode-note b{color:var(--scan)}
+  .hidden{display:none !important}
+  #storageWarn{background:var(--rec);color:#fff;font-size:13px;font-weight:700;line-height:1.5;padding:12px 16px;text-align:center;cursor:pointer}
+  #storageWarn small{display:block;font-weight:500;opacity:.85;margin-top:4px;font-family:var(--mono)}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand"><span class="mark"></span><div>包貨錄影<br><small id="modeName">PACK&middot;REC</small></div></div>
+  <div class="spacer"></div>
+  <span class="dot" id="dotG"><i></i>G</span>
+  <span class="dot" id="dotD"><i></i>D</span>
+  <button class="gear" id="openSettings" aria-label="設定">⚙</button>
+</header>
+
+<div id="storageWarn" class="hidden"></div>
+
+<div class="modebar" id="modeBar">
+  <button class="mbtn std" data-mode="std"><span>一般出貨</span><span class="mcnt" id="mcnt-std"></span></button>
+  <button class="mbtn eco" data-mode="eco"><span>蝦皮環保無包裝</span><span class="mcnt" id="mcnt-eco"></span></button>
+</div>
+
+<main>
+  <div id="stage">
+    <video id="preview" playsinline autoplay muted></video>
+    <canvas id="canvas"></canvas>
+
+    <!-- idle -->
+    <div class="idle-hint" id="idleHint">
+      <p class="big">準備包貨了嗎？</p>
+      <p>按下方「掃描單號」對準包裹條碼，掃到後就能開始錄影。每支影片會自動用單號命名並上傳到你的雲端。</p>
+    </div>
+
+    <!-- scanning -->
+    <div class="reticle hidden" id="reticle"><b></b><i></i><div class="scanline"></div></div>
+
+    <!-- recording overlays -->
+    <div class="rec-badge hidden" id="recBadge"><span class="blink"></span><span id="recTime">00:00</span></div>
+    <div class="order-tag hidden" id="orderTag"></div>
+    <div class="region-tag hidden" id="regionTag"></div>
+
+    <!-- items captured during recording -->
+    <div class="item-feed hidden" id="itemFeed">
+      <div class="cnt">商品 <b id="itemCount">0</b> 件</div>
+      <div id="itemList" style="display:flex;flex-direction:column;gap:5px"></div>
+    </div>
+    <div class="shot-flash" id="shotFlash"></div>
+
+    <!-- scanned result -->
+    <div class="scanned hidden" id="scannedChip">
+      <div class="lbl">已掃到單號</div>
+      <div class="no" id="scannedNo">—</div>
+    </div>
+  </div>
+
+  <!-- history -->
+  <div id="historyView">
+    <div class="hsearch-wrap"><input type="search" id="hSearch" placeholder="🔍 搜尋寄件單號 / 商品碼" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+    <div id="histList"></div>
+  </div>
+
+  <div class="tabbar">
+    <button id="tabCapture" class="active">● 錄影</button>
+    <button id="tabHistory">出貨紀錄</button>
+  </div>
+
+  <div class="dock" id="dock">
+    <div class="status" id="status">就緒</div>
+    <div class="row" id="ctrls"><!-- buttons injected by state --></div>
+  </div>
+</main>
+
+<!-- settings -->
+<div class="scrim" id="scrim"></div>
+<div class="drawer" id="drawer">
+  <header>
+    <div class="brand"><span class="mark"></span><div>設定<br><small>SETTINGS</small></div></div>
+    <div class="spacer"></div>
+    <button class="gear" id="closeSettings">✕</button>
+  </header>
+  <div class="body">
+
+    <div class="mode-note" id="modeNote"></div>
+    <div id="itemSect">
+    <div class="sect">商品貼紙拍照（蝦皮店到店・環保無包裝）</div>
+    <div class="toggle"><div><div class="t-txt">錄影中掃商品貼紙自動拍照</div><div class="t-sub">錄影不中斷；商品貼紙的 QR Code 一進入畫面就自動拍一張照片存證</div></div><div class="sw on" id="swItemScan"></div></div>
+    <div class="toggle"><div><div class="t-txt">商品貼紙只認 QR Code</div><div class="t-sub">忽略一維條碼，避免把寄件單上的條碼誤當成商品</div></div><div class="sw on" id="swItemQr"></div></div>
+    <div class="field">
+      <label>商品碼開頭（選填）</label>
+      <p class="hint">只收開頭符合的 QR（可用逗號分隔多個）。如果寄件單上也有 QR Code 被誤拍，就在這裡填商品貼紙序號的開頭。</p>
+      <input type="text" id="itemPrefix" placeholder="例：TW, SPX" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </div>
+    </div>
+
+    <div class="sect" style="margin-top:24px">錄影選項</div>
+    <div class="toggle"><div><div class="t-txt">畫面燒上浮水印</div><div class="t-sub">在影片中嵌入日期、時間與單號（存證用）</div></div><div class="sw on" id="swWatermark"></div></div>
+    <div class="toggle"><div><div class="t-txt">同時錄音</div><div class="t-sub">關閉則只錄影像、沒有聲音</div></div><div class="sw on" id="swAudio"></div></div>
+    <div class="toggle"><div><div class="t-txt">高畫質錄影</div><div class="t-sub">畫面更清晰，但檔案大很多、上傳較慢；關閉為標準畫質(建議)</div></div><div class="sw" id="swHQ"></div></div>
+    <div class="toggle"><div><div class="t-txt">掃到單號發出提示音</div><div class="t-sub">掃描成功時「嗶」一聲並震動</div></div><div class="sw on" id="swBeep"></div></div>
+    <div class="toggle"><div><div class="t-txt">掃到單號自動開始錄影</div><div class="t-sub">省一個步驟，掃完條碼立即進入錄影</div></div><div class="sw" id="swAutoRec"></div></div>
+
+    <div class="sect" style="margin-top:24px">雲端上傳</div>
+
+    <div class="toggle"><div><div class="t-txt">自動檢查並補傳</div><div class="t-sub">每分鐘自動檢查，發現沒傳成功的就自動重新上傳</div></div><div class="sw on" id="swAutoRetry"></div></div>
+
+    <div class="toggle"><div><div class="t-txt">上傳成功後清除本機檔案</div><div class="t-sub">雲端檔案逐位元組比對一致後才刪掉手機裡的影片，避免佔滿空間（清除後「查看影片」改從雲端播放）</div></div><div class="sw on" id="swAutoClean"></div></div>
+
+    <div class="field">
+      <label>Google Drive</label>
+      <p class="hint">貼上你自己的 OAuth Client ID，影片只會傳到你的 Google Drive。下方有設定教學。</p>
+      <input type="text" id="gClientId" placeholder="xxxxxx.apps.googleusercontent.com" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="toggle" style="margin-top:10px"><div><div class="t-txt">開啟自動上傳到 Google Drive</div></div><div class="sw" id="swG"></div></div>
+      <div class="field" style="margin:8px 0 0"><input type="text" id="gFolder" placeholder="Drive 資料夾名稱（例：出貨錄影）" autocomplete="off"></div>
+      <div class="connect-row"><button id="btnConnectG">連結 Google</button></div>
+    </div>
+
+    <details class="guide">
+      <summary>Google Drive 設定教學（一次性）</summary>
+      <ol>
+        <li>到 <b>console.cloud.google.com</b> 建立一個專案。</li>
+        <li>左側「API 和服務 → 程式庫」搜尋 <b>Google Drive API</b> 並啟用。</li>
+        <li>「OAuth 同意畫面」選 <b>外部</b>，填基本資料，把自己的 Google 帳號加進<b>測試使用者</b>。</li>
+        <li>「憑證 → 建立憑證 → OAuth 用戶端 ID」，類型選 <b>網頁應用程式</b>。</li>
+        <li>在<b>已授權的 JavaScript 來源</b>貼上本頁網址（見最下方），不要結尾斜線。</li>
+        <li>把產生的 <b>用戶端 ID</b> 貼到上面欄位，按「連結 Google」。</li>
+      </ol>
+    </details>
+
+    <div class="field">
+      <label>Dropbox</label>
+      <p class="hint">貼上你自己的 App key，影片只會傳到你的 Dropbox。下方有設定教學。</p>
+      <input type="text" id="dAppKey" placeholder="Dropbox App key" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="toggle" style="margin-top:10px"><div><div class="t-txt">開啟自動上傳到 Dropbox</div></div><div class="sw" id="swD"></div></div>
+      <div class="field" style="margin:8px 0 0"><input type="text" id="dFolder" placeholder="Dropbox 資料夾名稱（例：出貨錄影）" autocomplete="off"></div>
+      <div class="connect-row"><button id="btnConnectD">連結 Dropbox</button><button id="btnTestD">測試上傳</button></div>
+    </div>
+
+    <details class="guide">
+      <summary>Dropbox 設定教學（一次性）</summary>
+      <ol>
+        <li>到 <b>dropbox.com/developers/apps</b> → <b>Create app</b>。</li>
+        <li>選 <b>Scoped access</b> → <b>App folder</b>（只會建立一個專屬資料夾，最安全）。</li>
+        <li>在 <b>Permissions</b> 勾選 <b>files.content.write</b> 與 <b>files.content.read</b>，按 Submit。</li>
+        <li>在 <b>Settings → OAuth 2 → Redirect URIs</b> 加入本頁網址（見最下方）。</li>
+        <li>把 <b>App key</b> 貼到上面欄位，按「連結 Dropbox」並登入授權。</li>
+      </ol>
+    </details>
+
+    <div class="sect" style="margin-top:24px">本頁網址</div>
+    <p class="hint" style="margin:0 0 4px">把這個網址填到上面兩個雲端的設定裡（JavaScript 來源 / Redirect URI）。</p>
+    <div class="urlbox"><code id="originUrl">—</code><button id="copyUrl">複製</button></div>
+
+    <div class="sect" style="margin-top:24px">版本</div>
+    <p class="hint" style="margin:0">目前程式版本：<b id="verLabel" style="font-family:var(--mono);color:var(--scan)">—</b><br>如果這個編號不是最新的，代表還在跑舊版，請關掉分頁重開、或在網址後面加 <b>?v=2</b> 強制更新。</p>
+
+  </div>
+  <div class="save-bar"><button id="saveSettings">儲存設定</button></div>
+</div>
+
+<!-- video player -->
+<div class="player" id="player">
+  <div class="player-bar">
+    <button id="closePlayer">✕ 關閉</button>
+    <div class="player-title" id="playerTitle">—</div>
+  </div>
+  <div class="player-body" id="playerBody">
+    <video id="playerVideo" playsinline webkit-playsinline disablepictureinpicture></video>
+    <button class="big-play hidden" id="bigPlay">▶</button>
+    <div class="player-err hidden" id="playerErr">⚠ 此影片無法播放<br>（檔案可能已毀損）</div>
+  </div>
+  <div class="player-seek">
+    <span id="curTime">0:00</span>
+    <input type="range" id="seekBar" min="0" max="1000" value="0" step="1">
+    <span id="durTime">0:00</span>
+  </div>
+  <div class="player-actions">
+    <button id="playerShare">分享 / 下載</button>
+    <button id="playerClose2" class="done">完成</button>
+  </div>
+</div>
+
+<!-- photo gallery (items of one 寄件單) -->
+<div class="player gallery" id="gallery">
+  <div class="player-bar">
+    <button id="closeGallery">✕ 關閉</button>
+    <div class="player-title" id="galTitle">—</div>
+  </div>
+  <div class="gal-body" id="galBody"></div>
+</div>
+<div class="photo-view hidden" id="photoView">
+  <div class="player-bar">
+    <button id="pvClose" style="display:flex;align-items:center;gap:7px;font-weight:800;font-size:16px;color:#0a0d06;background:var(--scan);border-radius:12px;padding:13px 18px">✕ 關閉</button>
+    <div class="player-title" id="pvTitle">—</div>
+  </div>
+  <div class="pv-body" id="pvBody"><img id="pvImg" alt=""></div>
+  <div class="pv-cap" id="pvCap"></div>
+  <div class="player-actions">
+    <button id="pvVideo">▶ 看影片這一刻</button>
+    <button id="pvShare">分享 / 下載</button>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<!-- libs -->
+<script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+<!-- fast WASM barcode engine (registers window.BarcodeDetectionAPI.BarcodeDetector) — used on iOS where there's no native detector -->
+<script src="https://cdn.jsdelivr.net/npm/barcode-detector@3/dist/iife/ponyfill.min.js"></script>
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script>
+"use strict";
+const APP_VERSION='雙模式 2026-12-22';
+/* =========================================================================
+   TWO MODES, FULLY SEPARATE
+   Each mode has its OWN settings, Dropbox/Google login, database and records.
+   Nothing is shared except which mode was used last. Switching reloads the
+   page, so no upload, token or timer of one mode can leak into the other.
+   Storage names are new ("packcombo…"), so the old packing-recorder and
+   包貨錄影 pages (which use "packrec…") are never read or changed.
+   ========================================================================= */
+const MODES={
+  std:{key:'std',name:'一般出貨',db:'packcombo-std',ns:'packcombo.std',docWord:'單號',defFolder:'出貨錄影',accent:'#b6f33a',items:false},
+  eco:{key:'eco',name:'蝦皮環保無包裝',db:'packcombo-eco',ns:'packcombo.eco',docWord:'寄件單',defFolder:'蝦皮環保無包裝',accent:'#3fd5ff',items:true}
+};
+const MODE_KEY='packcombo.mode';
+function resolveMode(){
+  // back from Dropbox sign-in: the mode that started it travels in the OAuth "state"
+  const m=(new URLSearchParams(location.search).get('state')||'').split(':')[0];
+  if(MODES[m])return m;
+  let saved=null; try{ saved=localStorage.getItem(MODE_KEY); }catch(_){}
+  return MODES[saved]?saved:'std';
+}
+const MODE=MODES[resolveMode()];
+try{ localStorage.setItem(MODE_KEY,MODE.key); }catch(_){}
+/* =========================================================================
+   包貨錄影 — single-file PWA
+   Flow: scan barcode -> record (named by order no, optional burned-in
+   watermark) -> save locally (IndexedDB) -> auto-upload to the user's OWN
+   Google Drive + Dropbox. No third-party server is ever involved.
+   ========================================================================= */
+
+/* ---------- tiny helpers ---------- */
+const $ = (id)=>document.getElementById(id);
+const show = (el,on=true)=>el.classList.toggle('hidden',!on);
+let toastT;
+function toast(msg){const t=$('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2600);}
+function sanitize(s){return (s||'').trim().replace(/[\\/:*?"<>|\s]+/g,'_').replace(/_+/g,'_').replace(/^_|_$/g,'').slice(0,80) || ('order_'+Date.now());}
+function pad(n){return String(n).padStart(2,'0');}
+function escHtml(v){return String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function stamp(d){return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;}
+function humanSize(b){if(!b) return '—';const u=['B','KB','MB','GB'];let i=0;while(b>=1024&&i<u.length-1){b/=1024;i++;}return b.toFixed(b<10&&i>0?1:0)+u[i];}
+
+/* ---------- settings (localStorage) ---------- */
+const SET_KEY=MODE.ns+'.settings';
+const defaults={itemScan:MODE.items,itemQrOnly:true,itemPrefix:'',watermark:true,audio:true,autoRec:false,hq:false,beep:true,autoRetry:true,autoClean:true,gClientId:'',gFolder:MODE.defFolder,gEnabled:false,dAppKey:'',dFolder:MODE.defFolder,dEnabled:false};
+let settings=Object.assign({},defaults,JSON.parse(localStorage.getItem(SET_KEY)||'{}'));
+settings.regionMode=false;   // 不分南北區：掃完寄件單直接錄影
+if(!MODE.items)settings.itemScan=false;   // 一般出貨：沒有商品貼紙拍照
+function saveSet(){localStorage.setItem(SET_KEY,JSON.stringify(settings));}
+
+/* tokens kept separately (refresh tokens / folder ids) */
+const TOK_KEY=MODE.ns+'.tokens';
+let tokens=JSON.parse(localStorage.getItem(TOK_KEY)||'{}'); // {dropboxRefresh, gFolderId, dropboxAccess, dropboxExp}
+function saveTok(){localStorage.setItem(TOK_KEY,JSON.stringify(tokens));}
+
+/* ---------- IndexedDB for recordings ---------- */
+let db;
+/* Open the mode's own database at whatever version it already has; only bump the version by
+   one when a store or index is missing. Never ask for a lower version (that fails: VersionError). */
+function openDB(){
+  const needUpgrade=(d)=>{
+    if(!['clips','blobs','photos'].every(n=>d.objectStoreNames.contains(n)))return true;
+    try{ const ix=d.transaction('photos','readonly').objectStore('photos').indexNames; return !(ix.contains('clipId')&&ix.contains('code')); }catch(_){ return true; }
+  };
+  const openAt=(version)=>new Promise((res,rej)=>{
+    let r;
+    try{ r=version?indexedDB.open(MODE.db,version):indexedDB.open(MODE.db); }catch(e){ rej(e); return; }
+    r.onupgradeneeded=()=>{
+      const d=r.result, tx=r.transaction;
+      if(!d.objectStoreNames.contains('clips'))d.createObjectStore('clips',{keyPath:'id'});
+      if(!d.objectStoreNames.contains('blobs'))d.createObjectStore('blobs',{keyPath:'id'});
+      const ps=d.objectStoreNames.contains('photos')?tx.objectStore('photos'):d.createObjectStore('photos',{keyPath:'id'});
+      if(!ps.indexNames.contains('clipId'))ps.createIndex('clipId','clipId');
+      if(!ps.indexNames.contains('code'))ps.createIndex('code','code');
+    };
+    let gaveUp=false;
+    r.onsuccess=()=>{ if(gaveUp){ try{r.result.close();}catch(_){} return; } res(r.result); };
+    r.onerror=()=>rej(r.error);
+    r.onblocked=()=>{ gaveUp=true; const e=new Error('blocked'); e.name='BlockedError'; rej(e); };
+  });
+  return (async()=>{
+    let d=await openAt(0);
+    if(needUpgrade(d)){ const next=d.version+1; d.close(); d=await openAt(next); }
+    db=d;
+    db.onversionchange=()=>{ try{db.close();}catch(_){} showStorageWarn('這個頁面已在其他分頁更新，請重新整理這一頁。','VersionChange'); };
+  })();
+}
+function dbPut(rec){return new Promise((res,rej)=>{const tx=db.transaction('clips','readwrite');tx.objectStore('clips').put(rec);tx.oncomplete=res;tx.onerror=()=>rej(tx.error);});}
+function dbAll(){return new Promise((res,rej)=>{const tx=db.transaction('clips','readonly');const rq=tx.objectStore('clips').getAll();rq.onsuccess=()=>res(rq.result.sort((a,b)=>b.createdAt-a.createdAt));rq.onerror=()=>rej(rq.error);});}
+/* deleting a clip also deletes its item photos (meta + image) */
+async function dbDel(id){
+  let pids=[]; try{ pids=(await photosByClip(id)).map(p=>p.id); }catch(_){}
+  return new Promise((res,rej)=>{
+    const names=['clips','blobs','photos'].filter(n=>db.objectStoreNames.contains(n));
+    const tx=db.transaction(names,'readwrite');
+    tx.objectStore('clips').delete(id);
+    if(names.includes('blobs')){ tx.objectStore('blobs').delete(id); pids.forEach(p=>tx.objectStore('blobs').delete(p)); }
+    if(names.includes('photos')) pids.forEach(p=>tx.objectStore('photos').delete(p));
+    tx.oncomplete=res;tx.onerror=()=>rej(tx.error);
+  });
+}
+function dbGet(id){return new Promise((res,rej)=>{const tx=db.transaction('clips','readonly');const rq=tx.objectStore('clips').get(id);rq.onsuccess=()=>res(rq.result);rq.onerror=()=>rej(rq.error);});}
+/* Videos live in their own store and are written ONCE. Status/progress updates only rewrite the
+   small metadata record — rewriting a record that holds a large video over and over is what
+   corrupted files on iOS Safari. */
+function blobPut(id,blob){return new Promise((res,rej)=>{const tx=db.transaction('blobs','readwrite');tx.objectStore('blobs').put({id,blob});tx.oncomplete=res;tx.onerror=()=>rej(tx.error);tx.onabort=()=>rej(tx.error);});}
+function blobFromStore(id){return new Promise((res,rej)=>{const tx=db.transaction('blobs','readonly');const rq=tx.objectStore('blobs').get(id);rq.onsuccess=()=>res(rq.result?rq.result.blob:null);rq.onerror=()=>rej(rq.error);});}
+function blobDelStore(id){return new Promise((res,rej)=>{const tx=db.transaction('blobs','readwrite');tx.objectStore('blobs').delete(id);tx.oncomplete=res;tx.onerror=()=>rej(tx.error);});}
+/* ---- item photos: small metadata in 'photos', the JPEG itself in 'blobs' (same id) ---- */
+function photoPut(p){return new Promise((res,rej)=>{const tx=db.transaction('photos','readwrite');tx.objectStore('photos').put(p);tx.oncomplete=res;tx.onerror=()=>rej(tx.error);});}
+function photoGet(id){return new Promise((res,rej)=>{const tx=db.transaction('photos','readonly');const rq=tx.objectStore('photos').get(id);rq.onsuccess=()=>res(rq.result);rq.onerror=()=>rej(rq.error);});}
+function photoAll(){return new Promise((res,rej)=>{if(!db||!db.objectStoreNames.contains('photos'))return res([]);const tx=db.transaction('photos','readonly');const rq=tx.objectStore('photos').getAll();rq.onsuccess=()=>res(rq.result||[]);rq.onerror=()=>rej(rq.error);});}
+function photosByIndex(idx,key){return new Promise((res,rej)=>{if(!db||!db.objectStoreNames.contains('photos'))return res([]);const tx=db.transaction('photos','readonly');const rq=tx.objectStore('photos').index(idx).getAll(key);rq.onsuccess=()=>res((rq.result||[]).sort((a,b)=>a.n-b.n));rq.onerror=()=>rej(rq.error);});}
+function photosByClip(clipId){return photosByIndex('clipId',clipId);}
+function photosByCode(code){return photosByIndex('code',code);}
+/* write meta + image in ONE transaction so a photo is never half-saved */
+function savePhoto(meta,blob){return new Promise((res,rej)=>{const tx=db.transaction(['photos','blobs'],'readwrite');tx.objectStore('blobs').put({id:meta.id,blob});tx.objectStore('photos').put(meta);tx.oncomplete=res;tx.onerror=()=>rej(tx.error);tx.onabort=()=>rej(tx.error);});}
+async function dropLocalPhoto(p){
+  try{ await blobDelStore(p.id); }catch(_){}
+  p.local=false; p.cleaned=true; await photoPut(p);
+}
+const REGION_LABEL={N:'北區',S:'南區'};
+function regionLabel(r){ return REGION_LABEL[r]||''; }
+function fmtClock(s){ s=Math.max(0,Math.floor(s||0)); return pad(Math.floor(s/60))+':'+pad(s%60); }
+function hasLocal(rec){ return !!(rec && !rec.cleaned && (rec.local || rec.blob)); }
+async function getBlob(rec){
+  if(!rec||rec.cleaned)return null;
+  if(rec.blob)return rec.blob;                       // legacy record not yet migrated
+  if(rec.local){ try{ return await blobFromStore(rec.id); }catch(_){ return null; } }
+  return null;
+}
+async function dropLocal(rec){
+  try{ await blobDelStore(rec.id); }catch(_){}
+  delete rec.blob; rec.local=false; rec.cleaned=true; rec._dbx=null; if(rec.up)rec.up.dprog=null;
+  await dbPut(rec);
+}
+/* one-time move of videos saved by older versions into the separate store */
+async function migrateLegacyBlobs(){
+  let all=[]; try{ all=await dbAll(); }catch(_){ return; }
+  for(const r of all){
+    if(!r.blob||r.cleaned||uploadingIds.has(r.id))continue;
+    try{
+      await new Promise((res,rej)=>{
+        const tx=db.transaction(['clips','blobs'],'readwrite');
+        tx.objectStore('blobs').put({id:r.id,blob:r.blob});
+        const m=Object.assign({},r); delete m.blob; m.local=true;
+        tx.objectStore('clips').put(m);
+        tx.oncomplete=res; tx.onerror=()=>rej(tx.error); tx.onabort=()=>rej(tx.error);
+      });
+    }catch(e){ console.warn('migrate',r.id,e); }
+  }
+}
+
+/* ========================================================================
+   STATE MACHINE :  idle -> scanning -> scanned -> recording -> done
+   ======================================================================== */
+let state='idle';
+let stream=null;          // active getUserMedia stream
+let mediaRecorder=null;
+let chunks=[];
+let recStart=0,recTimer=null;
+let currentOrder='';
+let recOrder='';
+let camGen=0;             // bumps whenever a camera request is superseded (cancel / new scan)
+let drawRAF=null;         // watermark canvas loop
+let recordStream=null;    // stream fed to MediaRecorder (may be the canvas stream)
+let audioStream=null;     // separate mic stream (kept apart from the camera)
+let currentRegion='';     // 'N' | 'S' | '' — region of the 寄件單 just scanned
+let recRegion='';         // region locked in when recording started
+let recSessionId=null;    // id of the clip being recorded (photos point to it)
+let recDt='';             // yyyy-mm-dd_hhmm of recording start (shared by video + photo filenames)
+let sessionItems=[];      // items photographed in this recording [{code,n,t,pid,dup,err}]
+let sessionCodes=new Set();
+let itemSaves=[];         // in-flight photo saves (finishRecording waits for them)
+let lastItemShow=null;    // {code,n,until} — highlighted in the burned-in watermark
+
+const preview=$('preview'), canvas=$('canvas'), ctx=canvas.getContext('2d');
+
+function setStatus(html){$('status').innerHTML=html;}
+/* background uploads must not overwrite the status line while the user is scanning/recording the next box */
+function bgStatus(html){ if(state==='idle'||state==='done')setStatus(html); }
+
+function render(){
+  // overlays
+  show($('idleHint'), state==='idle');
+  show($('reticle'), state==='scanning');
+  show($('scannedChip'), state==='scanned');
+  show($('recBadge'), state==='recording');
+  show($('orderTag'), state==='recording');
+  const rg=state==='recording'?recRegion:currentRegion;
+  const showRg=settings.regionMode && !!rg && (state==='scanned'||state==='starting'||state==='recording');
+  show($('regionTag'), showRg);
+  if(showRg){ $('regionTag').className='region-tag '+rg; $('regionTag').textContent=regionLabel(rg); }
+  show($('itemFeed'), state==='recording' && settings.itemScan);
+  show(preview, state!=='idle');
+  { const busy=state==='recording'||state==='starting'; document.querySelectorAll('#modeBar .mbtn').forEach(b=>{ b.disabled=busy&&!b.classList.contains('on'); }); }
+  // controls
+  const c=$('ctrls'); c.innerHTML='';
+  const mk=(txt,cls,fn,ic)=>{const b=document.createElement('button');b.className='btn '+cls;b.innerHTML=(ic?`<span class="ic">${ic}</span>`:'')+txt;b.onclick=fn;return b;};
+  if(state==='idle'){
+    c.appendChild(mk('掃描單號','primary',startScan,'▣'));
+  }else if(state==='scanning'){
+    c.appendChild(mk('取消','ghost',stopAll,'✕'));
+    const t=mk(torchOn?'關燈':'補光','ghost',toggleTorch,'💡'); t.style.flex='0 0 30%'; c.appendChild(t);
+    const man=mk('手動','ghost',manualEntry,'⌨'); man.style.flex='0 0 30%'; c.appendChild(man);
+  }else if(state==='scanned'){
+    c.appendChild(mk('重掃','ghost',()=>{currentOrder='';currentRegion='';startScan();},'↻'));
+    c.appendChild(mk('開始錄影','rec',startRecording,'●'));
+  }else if(state==='starting'){
+    const b=mk('啟動相機…','rec',()=>{},'●'); b.disabled=true; c.appendChild(b);
+  }else if(state==='recording'){
+    c.appendChild(mk('結束並儲存','rec',stopRecording,'■'));
+  }else if(state==='done'){
+    c.appendChild(mk('下一筆','primary',()=>{goIdle();if(settings.autoRec)startScan();},'＋'));
+    const sh=mk('分享/下載','ghost',()=>shareLast(),'⤴'); sh.style.flex='0 0 42%'; c.appendChild(sh);
+  }
+}
+
+/* ---------- camera ---------- */
+async function getCamera(withAudio){
+  // keep this MINIMAL — advanced constraints (focus/exposure/frameRate) can black out iOS Safari
+  try{
+    return await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:!!withAudio});
+  }catch(e){
+    return await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:!!withAudio});
+  }
+}
+function stopStream(){
+  if(stream){ try{stream.getTracks().forEach(t=>t.stop());}catch(_){} stream=null; }
+  try{ preview.srcObject=null; }catch(_){}
+}
+/* build a raw record stream = camera video (+ mic audio if available) */
+function combineRaw(vStream,aTrack){
+  if(!aTrack)return vStream;
+  try{
+    const ms=new MediaStream();
+    vStream.getVideoTracks().forEach(t=>ms.addTrack(t));
+    ms.addTrack(aTrack);
+    return ms;
+  }catch(_){ return vStream; }
+}
+/* fully release the camera + recording pipeline — prevents the camera being left locked */
+/* keep screen awake while recording (auto screen-lock mid-recording corrupts files) */
+let wakeLock=null;
+async function acquireWakeLock(){ try{ if(navigator.wakeLock&&navigator.wakeLock.request){ wakeLock=await navigator.wakeLock.request('screen'); } }catch(_){} }
+function releaseWakeLock(){ try{ if(wakeLock){ wakeLock.release(); } }catch(_){} wakeLock=null; }
+/* verify a recording actually decodes (catches "has bytes but unplayable" corruption) */
+function verifyPlayable(blob){
+  return new Promise(res=>{
+    let done=false; const v=document.createElement('video'); v.muted=true; v.preload='metadata';
+    let url; try{ url=URL.createObjectURL(blob); }catch(_){ res(false); return; }
+    const fin=(ok)=>{ if(done)return; done=true; try{URL.revokeObjectURL(url);}catch(_){}; res(ok); };
+    v.onloadedmetadata=()=>fin((v.duration>0)||v.videoWidth>0);
+    v.onerror=()=>fin(false);
+    setTimeout(()=>fin(null),8000);   // no answer ≠ broken — only a decode error counts as corrupt
+    v.src=url;
+  });
+}
+async function markCorrupt(id){ const r=await dbGet(id); if(r&&!r.corrupt){ r.corrupt=true; await dbPut(r); refreshHistory(); } }
+
+function releaseCamera(){
+  stopItemScan();
+  releaseWakeLock();
+  stopDraw();
+  if(mediaRecorder && mediaRecorder.state!=='inactive'){ try{mediaRecorder.stop();}catch(_){} }
+  if(recordStream && recordStream!==stream){ try{recordStream.getTracks().forEach(t=>t.stop());}catch(_){} }
+  recordStream=null;
+  if(audioStream){ try{audioStream.getTracks().forEach(t=>t.stop());}catch(_){} audioStream=null; }
+  stopStream();
+  mediaRecorder=null;
+}
+function waitForDims(v){return new Promise(res=>{ if(v.videoWidth&&v.videoHeight)return res(); const t=setTimeout(res,1200); v.addEventListener('loadedmetadata',()=>{clearTimeout(t);res();},{once:true}); });}
+
+/* re-enable continuous autofocus on the current stream (fixes lens stuck at close scan distance) */
+async function applyContinuousFocus(){
+  if(!stream)return;
+  try{
+    const track=stream.getVideoTracks()[0];
+    if(!track||!track.getCapabilities)return;
+    const caps=track.getCapabilities();
+    const adv=[];
+    if(caps.focusMode&&caps.focusMode.includes('continuous'))adv.push({focusMode:'continuous'});
+    if(caps.exposureMode&&caps.exposureMode.includes('continuous'))adv.push({exposureMode:'continuous'});
+    if(adv.length)await track.applyConstraints({advanced:adv});
+  }catch(_){}
+}
+
+/* tap the live view to refocus (supported mainly on Android Chrome; harmless elsewhere) */
+async function tapFocus(ev){
+  if(!stream)return;
+  const track=stream.getVideoTracks()[0];
+  if(!track||!track.getCapabilities)return;
+  let caps={}; try{caps=track.getCapabilities();}catch(_){return;}
+  try{
+    const rect=$('stage').getBoundingClientRect();
+    const px=(ev.clientX-rect.left)/rect.width, py=(ev.clientY-rect.top)/rect.height;
+    const adv=[];
+    if(caps.pointsOfInterest)adv.push({pointsOfInterest:[{x:Math.min(1,Math.max(0,px)),y:Math.min(1,Math.max(0,py))}]});
+    if(caps.focusMode&&caps.focusMode.includes('single-shot'))adv.push({focusMode:'single-shot'});
+    else if(caps.focusMode&&caps.focusMode.includes('continuous'))adv.push({focusMode:'continuous'});
+    if(adv.length){ await track.applyConstraints({advanced:adv}); showFocusRing(ev.clientX,ev.clientY); }
+  }catch(_){}
+}
+function showFocusRing(x,y){
+  let r=document.getElementById('focusRing');
+  if(!r){r=document.createElement('div');r.id='focusRing';r.className='focus-ring';document.body.appendChild(r);}
+  r.style.left=x+'px';r.style.top=y+'px';r.classList.remove('go');void r.offsetWidth;r.classList.add('go');
+}
+
+/* ---------- SCAN ENGINE ----------
+   - Android (has BarcodeDetector): native GPU decode on the whole live frame — fast & reliable
+   - iPhone/Safari (no BarcodeDetector): ZXing decodeFromStream (the proven path)
+   - continuous autofocus (in getCamera) + optional torch
+*/
+const BD_FORMATS=['qr_code','code_128','code_39','code_93','ean_13','ean_8','itf','codabar','upc_a','upc_e','data_matrix','pdf417','aztec'];
+let detector=null, zxingReader=null, legacyZxing=false, scanRAF=null, scanBusy=false, torchOn=false;
+
+function ensureZXing(){
+  if(zxingReader)return zxingReader;
+  try{
+    const F=ZXing.BarcodeFormat, H=ZXing.DecodeHintType, hints=new Map();
+    // TRY_HARDER greatly improves 1D (Code128/EAN/UPC/ITF) reads on the iOS software path
+    hints.set(H.POSSIBLE_FORMATS,[F.QR_CODE,F.CODE_128,F.CODE_39,F.CODE_93,F.EAN_13,F.EAN_8,F.UPC_A,F.UPC_E,F.ITF,F.CODABAR]);
+    hints.set(H.TRY_HARDER,true);
+    // default is 500ms between attempts (only ~2 tries/sec) → make it ~10 tries/sec
+    zxingReader=new ZXing.BrowserMultiFormatReader(hints,{delayBetweenScanAttempts:100});
+  }catch(e){ try{ zxingReader=new ZXing.BrowserMultiFormatReader(); }catch(_){} }
+  try{ zxingReader.timeBetweenScansMillis=100; }catch(_){}
+  return zxingReader;
+}
+function stopScanEngine(){
+  clearTimeout(scanIdleTimer);
+  if(scanRAF){cancelAnimationFrame(scanRAF);scanRAF=null;}
+  scanBusy=false;
+  if(legacyZxing){
+    try{
+      // stop decoding but KEEP the camera stream alive for a fast hand-off to recording
+      if(zxingReader&&typeof zxingReader.stopContinuousDecode==='function') zxingReader.stopContinuousDecode();
+      else if(zxingReader&&typeof zxingReader.stopStreams==='function') zxingReader.stopStreams();
+    }catch(_){}
+  }
+}
+let scanIdleTimer=null;
+function scanIdleStop(){
+  if(state!=='scanning')return;
+  goIdle();
+  const h=$('idleHint'); if(h)h.innerHTML='<p class="big">掃描已暫停</p><p>為了省電與降溫，掃描閒置 90 秒會自動暫停。請再按「掃描單號」繼續。</p>';
+  toast('已暫停掃描以節省電力');
+}
+
+/* ---------- scan success sound ---------- */
+let audioCtx=null;
+function initAudio(){
+  try{
+    const AC=window.AudioContext||window.webkitAudioContext;
+    if(AC&&!audioCtx)audioCtx=new AC();
+    if(audioCtx&&audioCtx.state==='suspended')audioCtx.resume();
+  }catch(_){}
+}
+function beep(){
+  if(!settings.beep)return;
+  try{
+    if(!audioCtx)return;
+    const t=audioCtx.currentTime;
+    const o=audioCtx.createOscillator(), g=audioCtx.createGain();
+    o.type='square'; o.frequency.setValueAtTime(2000,t);   // crisp scanner-gun "beep"
+    g.gain.setValueAtTime(0.0001,t);
+    g.gain.exponentialRampToValueAtTime(0.28,t+0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001,t+0.13);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(t); o.stop(t+0.14);
+  }catch(_){}
+}
+
+async function startScan(){
+  try{
+    goIdleVisualOnly();
+    initAudio();                       // unlock sound within this user tap (needed on iOS)
+    state='scanning'; render(); setStatus('把條碼 / QR Code 對準框內…');
+    stopStream();
+    const gen=++camGen;
+    const s=await getCamera(false);    // VIDEO ONLY — never block scanning on mic permission
+    if(gen!==camGen||state!=='scanning'){ try{s.getTracks().forEach(t=>t.stop());}catch(_){} return; }   // cancelled while opening
+    stream=s;
+    preview.style.display='block'; canvas.style.display='none';
+    torchOn=false; scanBusy=false; detector=null; legacyZxing=false;
+
+    // pick the best available detector:
+    //   Android → native BarcodeDetector (GPU)
+    //   iOS     → WASM BarcodeDetector (barcode-detector ponyfill, powered by zxing-wasm)
+    let DetClass=null;
+    if('BarcodeDetector' in window && window.BarcodeDetector) DetClass=window.BarcodeDetector;
+    else if(window.BarcodeDetectionAPI && window.BarcodeDetectionAPI.BarcodeDetector) DetClass=window.BarcodeDetectionAPI.BarcodeDetector;
+
+    if(DetClass){
+      try{
+        let supported=BD_FORMATS;
+        if(DetClass.getSupportedFormats){
+          const s=await DetClass.getSupportedFormats();
+          const f=BD_FORMATS.filter(x=>s.includes(x));
+          if(f.length)supported=f;
+        }
+        detector=new DetClass({formats:supported});
+      }catch(_){ detector=null; }
+    }
+
+    if(detector){
+      // we drive the preview + detect ourselves
+      preview.srcObject=stream; preview.muted=true; preview.setAttribute('playsinline',''); preview.setAttribute('webkit-playsinline','');
+      await preview.play().catch(()=>{});
+      scanLoop();
+    }else{
+      if(typeof ZXing==='undefined'){ toast('條碼元件載入中，請稍候再試'); setStatus('條碼元件載入中，請再按一次'); return; }
+      ensureZXing();
+      legacyZxing=true;
+      // let ZXing attach the stream to the <video> and play it — avoids the iOS double-attach black screen
+      zxingReader.decodeFromStream(stream,preview,(res)=>{ if(res)onScanned(res.getText()); });
+    }
+    clearTimeout(scanIdleTimer); scanIdleTimer=setTimeout(scanIdleStop,90000);
+    render();
+  }catch(e){ handleCamError(e); }
+}
+
+const scanDown=document.createElement('canvas');
+const scanDownCtx=scanDown.getContext('2d',{willReadFrequently:true});
+let lastScanAt=0;
+async function scanLoop(){
+  if(state!=='scanning'||!detector)return;
+  const now=performance.now();
+  // throttle to ~9 checks/sec, and decode a downscaled copy → far less CPU/heat than full 1080p
+  if(!scanBusy && preview.readyState>=2 && preview.videoWidth && (now-lastScanAt)>=110){
+    scanBusy=true; lastScanAt=now;
+    try{
+      const vw=preview.videoWidth, vh=preview.videoHeight;
+      const scale=Math.min(1,800/Math.max(vw,vh));
+      const dw=Math.max(1,Math.round(vw*scale)), dh=Math.max(1,Math.round(vh*scale));
+      scanDown.width=dw; scanDown.height=dh;
+      scanDownCtx.drawImage(preview,0,0,dw,dh);
+      const codes=await detector.detect(scanDown);
+      if(codes&&codes.length){ onScanned(codes[0].rawValue); return; }
+    }catch(_){}
+    scanBusy=false;
+  }
+  scanRAF=requestAnimationFrame(scanLoop);
+}
+
+async function toggleTorch(){
+  if(!stream)return;
+  try{
+    const track=stream.getVideoTracks()[0];
+    const caps=track.getCapabilities?track.getCapabilities():{};
+    if(!caps.torch){toast('此裝置不支援補光燈');return;}
+    torchOn=!torchOn;
+    await track.applyConstraints({advanced:[{torch:torchOn}]});
+    render();
+  }catch(e){ toast('無法切換補光燈'); }
+}
+
+function onScanned(text){
+  if(state!=='scanning')return;
+  stopScanEngine();
+  currentOrder=text.trim();
+  $('scannedNo').textContent=currentOrder;
+  beep();
+  if(navigator.vibrate)navigator.vibrate(60);
+  afterOrderScanned();
+}
+function manualEntry(){
+  const v=prompt(MODE.items?'輸入寄件單號':'輸入單號 / 訂單編號');
+  if(v&&v.trim()){ stopScanEngine(); currentOrder=v.trim(); $('scannedNo').textContent=currentOrder; afterOrderScanned(); }
+}
+/* region keywords from settings → 'N' | 'S' | '' (ambiguous or no match → user picks) */
+function detectRegion(text){
+  const t=String(text||'').toUpperCase();
+  const keys=s=>String(s||'').split(/[,，\s]+/).map(x=>x.trim().toUpperCase()).filter(Boolean);
+  const n=keys(settings.regionNKeys).some(k=>t.includes(k));
+  const s=keys(settings.regionSKeys).some(k=>t.includes(k));
+  return n&&!s?'N':s&&!n?'S':'';
+}
+function afterOrderScanned(){
+  currentRegion=settings.regionMode?detectRegion(currentOrder):'';
+  state='scanned'; render();
+  if(settings.regionMode&&!currentRegion) setStatus(`${MODE.docWord} <b>${escHtml(currentOrder)}</b> ✓　請選擇<b>北區／南區</b>`);
+  else setStatus(`${MODE.docWord} <b>${escHtml(currentOrder)}</b> ✓${currentRegion?'　'+regionLabel(currentRegion):''}`);
+  if(settings.autoRec&&(!settings.regionMode||currentRegion)){ setTimeout(startRecording,60); }
+}
+function pickRegion(r){
+  if(state!=='scanned')return;
+  currentRegion=r; render();
+  setStatus(`${MODE.docWord} <b>${escHtml(currentOrder)}</b> ✓　<b>${regionLabel(r)}</b>`);
+  if(settings.autoRec)setTimeout(startRecording,60);
+}
+
+
+/* =========================================================================
+   ITEM SCAN DURING RECORDING
+   While MediaRecorder keeps running, a second, light detection loop reads
+   downscaled frames from the live camera <video>. Each NEW item QR (sticker
+   serial) triggers a full-resolution still photo, saved to IndexedDB and
+   linked to this recording. The recording itself is never touched.
+   ========================================================================= */
+let itemScanOn=false, itemDetector=null, itemRAF=null, itemBusy=false, lastItemAt=0, zxItem=null, lastDupToast=0;
+const itemDown=document.createElement('canvas');
+const itemDownCtx=itemDown.getContext('2d',{willReadFrequently:true});
+
+async function setupItemDetector(){
+  itemDetector=null; zxItem=null;
+  let DetClass=null;
+  if('BarcodeDetector' in window && window.BarcodeDetector) DetClass=window.BarcodeDetector;
+  else if(window.BarcodeDetectionAPI && window.BarcodeDetectionAPI.BarcodeDetector) DetClass=window.BarcodeDetectionAPI.BarcodeDetector;
+  if(!DetClass)return;
+  try{
+    let fm=settings.itemQrOnly?['qr_code']:BD_FORMATS;
+    if(DetClass.getSupportedFormats){
+      const sup=await DetClass.getSupportedFormats();
+      const f=fm.filter(x=>sup.includes(x)); if(f.length)fm=f;
+    }
+    itemDetector=new DetClass({formats:fm});
+  }catch(_){ itemDetector=null; }
+}
+/* last-resort decoder (no BarcodeDetector at all): ZXing core on a canvas */
+function zxDecodeCanvas(cv){
+  if(typeof ZXing==='undefined')return [];
+  try{
+    if(!zxItem){
+      const F=ZXing.BarcodeFormat, H=ZXing.DecodeHintType, hints=new Map();
+      hints.set(H.POSSIBLE_FORMATS, settings.itemQrOnly?[F.QR_CODE]:[F.QR_CODE,F.CODE_128,F.CODE_39,F.CODE_93,F.EAN_13,F.EAN_8,F.UPC_A,F.UPC_E,F.ITF,F.CODABAR]);
+      zxItem=new ZXing.MultiFormatReader(); zxItem.setHints(hints);
+    }
+    const src=new ZXing.HTMLCanvasElementLuminanceSource(cv);
+    const r=zxItem.decodeWithState(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(src)));
+    return [{rawValue:r.getText(), format:r.getBarcodeFormat()===ZXing.BarcodeFormat.QR_CODE?'qr_code':'other'}];
+  }catch(_){ return []; }
+}
+function startItemScan(){
+  stopItemScan();
+  if(!settings.itemScan)return;
+  itemScanOn=true; itemRAF=requestAnimationFrame(itemLoop);
+}
+function stopItemScan(){ itemScanOn=false; if(itemRAF)cancelAnimationFrame(itemRAF); itemRAF=null; itemBusy=false; }
+async function itemLoop(){
+  itemRAF=null;
+  if(!itemScanOn||state!=='recording')return;
+  const now=performance.now();
+  // ~5 checks/sec on a ≤1080px copy: enough for a small sticker QR, light enough to not starve the encoder
+  if(!itemBusy && preview.readyState>=2 && preview.videoWidth && (now-lastItemAt)>=200){
+    itemBusy=true; lastItemAt=now;
+    try{
+      const vw=preview.videoWidth, vh=preview.videoHeight;
+      const sc=Math.min(1,1080/Math.max(vw,vh));
+      const dw=Math.max(1,Math.round(vw*sc)), dh=Math.max(1,Math.round(vh*sc));
+      if(itemDown.width!==dw)itemDown.width=dw;
+      if(itemDown.height!==dh)itemDown.height=dh;
+      itemDownCtx.drawImage(preview,0,0,dw,dh);
+      const codes=itemDetector?await itemDetector.detect(itemDown):zxDecodeCanvas(itemDown);
+      for(const c of (codes||[])){ if(!itemScanOn||state!=='recording')break; onItemCode(c); }
+    }catch(_){}
+    itemBusy=false;
+  }
+  if(itemScanOn&&state==='recording'&&!itemRAF) itemRAF=requestAnimationFrame(itemLoop);
+}
+function itemAccepted(code,format){
+  if(!code)return false;
+  if(settings.itemQrOnly && format && format!=='qr_code')return false;
+  if(code===recOrder)return false;                       // the 寄件單 itself
+  const pre=String(settings.itemPrefix||'').split(/[,，\s]+/).map(x=>x.trim()).filter(Boolean);
+  if(pre.length && !pre.some(p=>code.startsWith(p)))return false;
+  return true;
+}
+function onItemCode(c){
+  const code=String((c&&c.rawValue)||'').trim();
+  if(!itemAccepted(code,c&&c.format))return;
+  if(sessionCodes.has(code)){
+    const now=Date.now();
+    if(now-lastDupToast>4000){ lastDupToast=now; const it=sessionItems.find(i=>i.code===code); toast(`這件已拍過（#${it?it.n:'?'}）`); }
+    return;
+  }
+  sessionCodes.add(code);
+  const p=captureItem(code); itemSaves.push(p);
+}
+function grabFrame(){
+  const vw=preview.videoWidth, vh=preview.videoHeight; if(!vw||!vh)return null;
+  const sc=Math.min(1,1920/Math.max(vw,vh));
+  const c=document.createElement('canvas'); c.width=Math.round(vw*sc); c.height=Math.round(vh*sc);
+  c.getContext('2d').drawImage(preview,0,0,c.width,c.height);
+  return c;
+}
+function stampPhoto(c,lines,dup){
+  const x=c.getContext('2d'), W=c.width, H=c.height;
+  const fs=Math.max(18,Math.round(W*0.026)), p=Math.round(fs*0.5), lh=fs+Math.round(p*0.6);
+  const bandH=lines.length*lh+p*2;
+  x.fillStyle='rgba(0,0,0,0.55)'; x.fillRect(0,H-bandH,W,bandH);
+  x.font=`700 ${fs}px monospace`; x.textBaseline='top';
+  lines.forEach((t,i)=>{ x.fillStyle=i===0?(dup?'#ff4136':MODE.accent):'#ffffff'; x.fillText(t,p,H-bandH+p+i*lh); });
+}
+function canvasToJpeg(c){ return new Promise(res=>{ try{ c.toBlob(b=>res(b),'image/jpeg',0.85); }catch(_){ res(null); } }); }
+function itemBeep(dup){
+  if(!settings.beep||!audioCtx)return;
+  try{
+    const t=audioCtx.currentTime;
+    const tone=(f,st,len,vol)=>{ const o=audioCtx.createOscillator(), g=audioCtx.createGain(); o.type='square'; o.frequency.setValueAtTime(f,t+st); g.gain.setValueAtTime(0.0001,t+st); g.gain.exponentialRampToValueAtTime(vol,t+st+0.008); g.gain.exponentialRampToValueAtTime(0.0001,t+st+len); o.connect(g); g.connect(audioCtx.destination); o.start(t+st); o.stop(t+st+len+0.02); };
+    if(dup){ tone(420,0,0.25,0.3); tone(420,0.32,0.25,0.3); }    // low double buzz = warning
+    else{ tone(2400,0,0.07,0.22); tone(3000,0.09,0.07,0.22); }  // quick "bi-bip" = photo taken
+  }catch(_){}
+}
+function flashShot(dup){ const f=$('shotFlash'); f.classList.toggle('dup',!!dup); f.classList.remove('go'); void f.offsetWidth; f.classList.add('go'); }
+function renderItemFeed(){
+  $('itemCount').textContent=sessionItems.length;
+  const list=$('itemList'); list.innerHTML='';
+  sessionItems.slice(-4).reverse().forEach((it,i)=>{
+    const d=document.createElement('div');
+    d.className='item-row'+(it.dup?' dup':it.err?' err':i===0?' new':'');
+    d.textContent=`#${it.n} ${it.code}`+(it.dup?`  ⚠ 已在 ${it.dup} 出現過`:it.err?'  ✗ '+it.err:(it.pid?'  📷':'  …'));
+    list.appendChild(d);
+  });
+}
+async function captureItem(code){
+  const at=Date.now();
+  const n=sessionItems.length+1;
+  const item={code,n,at,t:Math.max(0,(at-recStart)/1000),pid:null,dup:null,err:null};
+  sessionItems.push(item);
+  const frame=grabFrame();                      // grab the frame FIRST, before anything async
+  // was this item already photographed in another 寄件單? (e.g. dropped in the wrong region box)
+  try{
+    const prev=(await photosByCode(code)).filter(p=>p.clipId!==recSessionId);
+    if(prev.length){ const pr=prev[prev.length-1]; item.dup=(regionLabel(pr.region)?regionLabel(pr.region)+' ':'')+(pr.orderNo||'?'); }
+  }catch(_){}
+  lastItemShow={code,n,until:Date.now()+2500,dup:!!item.dup};
+  flashShot(item.dup); itemBeep(!!item.dup);
+  if(navigator.vibrate)navigator.vibrate(item.dup?[120,80,120]:50);
+  if(item.dup)toast(`⚠ 商品 ${code} 已在寄件單 ${item.dup} 拍過！`);
+  renderItemFeed();
+  if(!frame){ item.err='拍照失敗'; renderItemFeed(); return; }
+  if(settings.watermark){
+    stampPhoto(frame,[
+      `${regionLabel(recRegion)?regionLabel(recRegion)+'  ':''}寄件單 ${recOrder}`,
+      `商品 #${n}  ${code}`+(item.dup?`  (重複:${item.dup})`:''),
+      `${stamp(new Date(at))}  影片 ${fmtClock(item.t)}`
+    ],!!item.dup);
+  }
+  const blob=await canvasToJpeg(frame);
+  if(!blob||!blob.size){ item.err='拍照失敗'; renderItemFeed(); return; }
+  const pid='p_'+at+'_'+n;
+  const rp=regionLabel(recRegion)?regionLabel(recRegion)+'_':'';
+  const meta={id:pid,clipId:recSessionId,orderNo:recOrder,region:recRegion,code,n,t:item.t,createdAt:at,
+    filename:`${rp}${sanitize(recOrder)}_${recDt}_${String(n).padStart(3,'0')}_${sanitize(code).slice(0,40)}.jpg`,
+    mime:'image/jpeg',size:blob.size,local:true,dupOf:item.dup||null,up:{g:'idle',d:'idle'}};
+  try{ await savePhoto(meta,blob); item.pid=pid; }
+  catch(e){ console.error('photo save',e); item.err='存檔失敗'; item.blob=blob; item.filename=meta.filename; }
+  renderItemFeed();
+}
+
+/* ---------- pick a recordable mime type (mp4 for iOS, webm for Android) ---------- */
+function pickMime(){
+  // order matters: prefer hardware-accelerated codecs. H.264 (mp4) first;
+  // then VP8 (widely HW-accelerated on Android); VP9 last (often SOFTWARE-encoded on
+  // budget phones → overheating over long clips).
+  const cands=[
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=h264,aac',
+    'video/mp4',
+    'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=vp8',
+    'video/webm;codecs=vp9,opus',
+    'video/webm'
+  ];
+  for(const m of cands){ if(window.MediaRecorder&&MediaRecorder.isTypeSupported(m))return m; }
+  return '';
+}
+function codecTag(mime){ mime=mime||''; if(/avc|h264|mp4/.test(mime))return 'H.264'; if(/vp9/.test(mime))return 'VP9'; if(/vp8/.test(mime))return 'VP8'; return mime.split(';')[0]||'?'; }
+function extFor(mime){return /mp4/.test(mime)?'mp4':'webm';}
+
+/* ---------- RECORD ---------- */
+async function startRecording(){
+  if(state!=='scanned')return;       // ignore double taps / auto-record + manual tap
+  if(settings.regionMode&&!currentRegion){ toast('請先選擇北區或南區'); return; }
+  initAudio();
+  recOrder=currentOrder; recRegion=settings.regionMode?currentRegion:'';
+  sessionItems=[]; sessionCodes=new Set(); itemSaves=[]; lastItemShow=null;
+  state='starting'; render();
+  const gen=++camGen;
+  try{
+    // open a FRESH camera for recording. Reusing the scan stream leaves the lens focused at the
+    // close QR-scan distance → blurry at normal distance. A fresh stream refocuses for the scene.
+    setStatus('啟動相機…');
+    stopStream();
+    const s=await getCamera(false);
+    if(gen!==camGen){ try{s.getTracks().forEach(t=>t.stop());}catch(_){} return; }
+    stream=s;
+    preview.srcObject=stream; preview.muted=true; await preview.play().catch(()=>{});
+    await waitForDims(preview);
+    applyContinuousFocus();   // belt-and-suspenders: also request continuous AF where supported
+
+    // grab the mic separately — this never blocks the camera, and if it fails we just record silently
+    let audioTrack=null;
+    if(settings.audio){
+      try{
+        if(!(audioStream&&audioStream.getAudioTracks().length&&audioStream.getAudioTracks()[0].readyState==='live')){
+          audioStream=await navigator.mediaDevices.getUserMedia({audio:true});
+        }
+        audioTrack=audioStream.getAudioTracks()[0]||null;
+      }catch(_){ audioTrack=null; }
+    }
+    if(gen!==camGen)return;   // cancelled while waiting for the mic
+
+    if(settings.itemScan)await setupItemDetector();
+    if(gen!==camGen)return;
+
+    const mime=pickMime();
+    const useWM = !!(settings.watermark && canvas.captureStream);
+    recordStream=stream;
+
+    // output resolution: raw path caps at 1080p; watermark path caps harder at 720p
+    let vw=preview.videoWidth||1280, vh=preview.videoHeight||720;
+    const cap=useWM?720:1080;
+    if(Math.min(vw,vh)>cap){ const r=cap/Math.min(vw,vh); vw=Math.round(vw*r); vh=Math.round(vh*r); }
+    const fps=24;
+    // high: ~0.12 bits/px/frame; standard: ~0.07 → clear at 1080p but light on the encoder
+    const factor=settings.hq?0.12:0.07;
+    const floor=settings.hq?3500000:2500000;
+    const ceil=settings.hq?10000000:6000000;
+    const vbps=Math.min(ceil,Math.max(floor,Math.round(vw*vh*fps*factor)));
+    const recOpts={videoBitsPerSecond:vbps,audioBitsPerSecond:128000};
+    if(mime)recOpts.mimeType=mime;
+
+    // burned-in watermark via canvas pipeline (guarded; falls back to raw camera stream)
+    if(useWM){
+      try{
+        canvas.width=vw; canvas.height=vh;
+        canvas.style.display='block'; preview.style.display='none';
+        drawLoop();
+        const cs=canvas.captureStream(fps);
+        if(audioTrack)cs.addTrack(audioTrack);
+        recordStream=cs;
+      }catch(err){ stopDraw(); canvas.style.display='none'; preview.style.display='block'; recordStream=combineRaw(stream,audioTrack); }
+    }else{ canvas.style.display='none'; preview.style.display='block'; recordStream=combineRaw(stream,audioTrack); }
+
+    chunks=[];
+    try{ mediaRecorder=new MediaRecorder(recordStream,recOpts); }
+    catch(err){ try{ mediaRecorder=mime?new MediaRecorder(recordStream,{mimeType:mime}):new MediaRecorder(recordStream); }catch(e2){ mediaRecorder=new MediaRecorder(recordStream); } }
+    const realMime=mediaRecorder.mimeType||mime||'video/webm';
+    mediaRecorder.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
+    mediaRecorder.onstop=()=>finishRecording(realMime);
+    mediaRecorder.start(1000);
+    acquireWakeLock();
+
+    recStart=Date.now();
+    { const d=new Date(recStart); recDt=`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`; }
+    recSessionId='c_'+recStart;
+    renderItemFeed();
+    state='recording';
+    $('orderTag').textContent=currentOrder;
+    tick(); recTimer=setInterval(tick,500);
+    render(); setStatus(settings.itemScan?'錄影中… 把每件商品的 QR 貼紙對準鏡頭，會自動拍照':'錄影中… 結束後會自動上傳');
+    startItemScan();
+    if(navigator.vibrate)navigator.vibrate(40);
+  }catch(e){ if(gen===camGen)handleCamError(e); }
+}
+function tick(){const s=Math.floor((Date.now()-recStart)/1000);$('recTime').textContent=`${pad(Math.floor(s/60))}:${pad(s%60)}`;}
+
+function drawLoop(){
+  const interval=1000/24;   // cap actual redraws at 24fps regardless of display refresh
+  let last=-1;
+  const f=(ts)=>{
+    drawRAF=requestAnimationFrame(f);
+    if(last>=0 && ts-last<interval) return;
+    last=ts;
+    const W=canvas.width,H=canvas.height;
+    if(preview.readyState>=2){ ctx.drawImage(preview,0,0,W,H); }
+    const fs=Math.max(16,Math.round(W*0.03));
+    ctx.font=`700 ${fs}px monospace`;
+    const t1=stamp(new Date())+(settings.itemScan?`  商品 ${sessionItems.length} 件`:'');
+    const t2=(regionLabel(recRegion)?regionLabel(recRegion)+'  ':'')+MODE.docWord+' '+recOrder;
+    const pad2=Math.round(fs*0.5);
+    const bandH=fs*2+pad2*3;
+    ctx.fillStyle='rgba(0,0,0,0.45)';
+    ctx.fillRect(0,H-bandH,W,bandH);
+    ctx.fillStyle=MODE.accent; ctx.textBaseline='top';
+    ctx.fillText(t2, pad2, H-bandH+pad2);
+    ctx.fillStyle='#ffffff';
+    ctx.fillText(t1, pad2, H-bandH+pad2+fs+pad2*0.6);
+    // moment an item QR is captured → show it big at the top of the video for 2.5s
+    if(lastItemShow && Date.now()<lastItemShow.until){
+      const tt=`拍照 #${lastItemShow.n}  ${lastItemShow.code}`+(lastItemShow.dup?'  (重複!)':'');
+      const tw=Math.min(W-pad2*2,ctx.measureText(tt).width+pad2*2);
+      ctx.fillStyle=lastItemShow.dup?'rgba(255,65,54,0.85)':MODE.accent;
+      ctx.fillRect(pad2,pad2,tw,fs+pad2*2);
+      ctx.fillStyle=lastItemShow.dup?'#ffffff':'#0a0d06';
+      ctx.fillText(tt,pad2*2,pad2*2,W-pad2*4);
+    }
+  };
+  drawRAF=requestAnimationFrame(f);
+}
+function stopDraw(){if(drawRAF)cancelAnimationFrame(drawRAF);drawRAF=null;}
+
+function stopRecording(){
+  stopItemScan();
+  if(mediaRecorder&&mediaRecorder.state!=='inactive'){ try{mediaRecorder.stop();}catch(_){}}
+  clearInterval(recTimer);
+}
+
+let lastSavedId=null;
+async function finishRecording(mime){
+  const blob=new Blob(chunks,{type:mime});
+  chunks=[];
+  releaseCamera();
+  preview.style.display='none'; canvas.style.display='none';
+  // let any photo still being encoded/saved finish so the count is right
+  try{ await Promise.allSettled(itemSaves); }catch(_){}
+  const ext=extFor(mime);
+  const now=new Date();
+  const dt=recDt||`${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
+  const orderNo=recOrder||currentOrder;
+  const rp=regionLabel(recRegion)?regionLabel(recRegion)+'_':'';
+  const filename=rp+sanitize(orderNo)+'_'+dt+'.'+ext;
+  const savedItems=sessionItems.filter(i=>i.pid).length;
+  const rec={id:recSessionId||('c_'+Date.now()),orderNo,region:recRegion,itemCount:sessionItems.length,filename,mime,size:blob.size,createdAt:recStart||now.getTime(),local:true,up:{g:'idle',d:'idle'}};
+  lastSavedId=rec.id;
+  let saveErr=null;
+  if(!blob.size)saveErr=new Error('錄影沒有內容');
+  if(!saveErr){ try{ await blobPut(rec.id,blob); await dbPut(rec); }catch(e){ console.error(e); saveErr=e; } }
+  // verify it actually persisted, at full size (some iOS failures don't throw)
+  if(!saveErr){ try{ const chk=await blobFromStore(rec.id); if(!chk||chk.size!==blob.size)saveErr=new Error('not persisted'); }catch(e){ saveErr=e; } }
+  state='done'; render();
+  if(navigator.vibrate)navigator.vibrate([40,60,40]);
+  const itemTxt=settings.itemScan?`　商品 <b>${sessionItems.length}</b> 件（照片 ${savedItems} 張）`:'';
+  if(saveErr){
+    // keep a record anyway so the item photos stay findable and still get uploaded
+    try{ await blobDelStore(rec.id); }catch(_){}
+    try{ const m=Object.assign({},rec,{local:false,videoMissing:true}); await dbPut(m); if(savedItems)uploadRecord(m.id); }catch(_){}
+    pendingBlob={blob,filename,mime};
+    setStatus(`⚠ <b>影片存檔失敗！</b>請立刻按「分享/下載」保存這支影片。原因可能是儲存空間已滿，或使用了無痕模式。${itemTxt}`);
+    toast('⚠ 存檔失敗，請立即用「分享/下載」保存');
+    return;
+  }
+  pendingBlob=null;
+  setStatus(`已存檔 <b>${escHtml(filename)}</b>（${humanSize(blob.size)}·${codecTag(mime)}）${itemTxt}`);
+  checkStorage();
+  // make sure the clip decodes BEFORE it goes to the cloud — never upload a broken recording
+  const playable=await verifyPlayable(blob);
+  if(playable===false){
+    await markCorrupt(rec.id);
+    toast('⚠ 剛錄的影片無法播放，請重錄這一筆');
+    setStatus('⚠ 剛錄的影片無法播放，請重錄這一筆（影片未上傳，商品照片仍會上傳）');
+  }
+  uploadRecord(rec.id);
+}
+
+/* warn before storage runs out (silent save failures are dangerous for evidence) */
+async function checkStorage(){
+  try{
+    if(!navigator.storage||!navigator.storage.estimate)return;
+    const {usage,quota}=await navigator.storage.estimate();
+    if(quota&&usage/quota>0.85){
+      toast('⚠ 本機儲存空間快滿了，請到出貨紀錄刪除已上傳的舊影片');
+    }
+  }catch(_){}
+}
+
+/* ---------- share / download (zero-setup path) ---------- */
+let pendingBlob=null;   // last recorded blob kept in memory if it failed to save to the DB
+function shareBlob(blob,filename,mime){
+  const file=new File([blob],filename,{type:mime||blob.type});
+  if(navigator.canShare&&navigator.canShare({files:[file]})){
+    navigator.share({files:[file],title:filename}).catch(e=>{ if(!(e&&e.name==='AbortError')) downloadBlob(blob,filename); });
+    return;
+  }
+  downloadBlob(blob,filename);
+}
+function downloadBlob(blob,filename){ const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),4000); }
+async function shareLast(){ if(pendingBlob){ shareBlob(pendingBlob.blob,pendingBlob.filename,pendingBlob.mime); return; } if(lastSavedId) shareRecord(lastSavedId); }
+async function shareRecord(id){
+  const rec=await dbGet(id); if(!rec){ if(pendingBlob)shareBlob(pendingBlob.blob,pendingBlob.filename,pendingBlob.mime); return; }
+  const sblob=await getBlob(rec);
+  if(!sblob){ toast(rec.cleaned?'本機檔案已清除，請到雲端下載':'找不到影片檔'); return; }
+  shareBlob(sblob,rec.filename,rec.mime);
+}
+
+/* ---------- in-app video player (instant playback) ---------- */
+let playerURL=null, playerId=null, playerSeekTo=0, fixingDur=false;
+async function openPlayer(id,seekTo){
+  let rec; try{ rec=await dbGet(id); }catch(_){}
+  if(!rec){ toast('找不到這支影片'); return; }
+  const v=$('playerVideo');
+  playerId=id; playerSeekTo=seekTo||0; fixingDur=false;
+  $('playerTitle').textContent=(regionLabel(rec.region)?regionLabel(rec.region)+' ':'')+(rec.orderNo||rec.filename)+(seekTo?'  @'+fmtClock(seekTo):'');
+  $('seekBar').value=0; $('curTime').textContent='0:00'; $('durTime').textContent='0:00';
+  show($('playerErr'),false);
+  show($('bigPlay'),true);          // always show a tappable play button until it actually plays
+  $('player').classList.add('open');
+  // local copy was cleared after upload → stream it back from Dropbox
+  if(!hasLocal(rec)){
+    if(rec.dbxPath && tokens.dropboxRefresh){
+      show($('bigPlay'),false);
+      $('playerErr').innerHTML='☁ 從雲端載入中…'; show($('playerErr'),true);
+      try{
+        const link=await dropboxTempLink(rec.dbxPath);
+        if(playerURL){ URL.revokeObjectURL(playerURL); playerURL=null; }
+        show($('playerErr'),false); show($('bigPlay'),true);
+        v.src=link; try{ v.load(); }catch(_){}
+        try{ await v.play(); }catch(_){}
+      }catch(e){
+        show($('bigPlay'),false); $('playerErr').innerHTML='☁ 無法從雲端載入<br>（請檢查網路，或直接到 Dropbox 查看）'; show($('playerErr'),true);
+      }
+      return;
+    }
+    show($('bigPlay'),false); $('playerErr').innerHTML='☁ 本機檔案已清除<br>（請直接到 Dropbox 查看）'; show($('playerErr'),true);
+    return;
+  }
+  const pblob=await getBlob(rec);
+  if(!pblob || !(await blobReadable(pblob)) || rec.corrupt){
+    show($('bigPlay'),false); $('playerErr').innerHTML='⚠ 此影片無法播放<br>（檔案可能已毀損）'; show($('playerErr'),true);
+    return;
+  }
+  if(playerURL){ URL.revokeObjectURL(playerURL); playerURL=null; }
+  playerURL=URL.createObjectURL(pblob);
+  v.src=playerURL;
+  try{ v.load(); }catch(_){}
+  try{ await v.play(); }catch(_){ /* user can tap the play button */ }
+}
+function fmtT(s){ s=Math.max(0,Math.floor(s||0)); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); }
+function playerToggle(){ const v=$('playerVideo'); if(!v.src)return; if(v.paused)v.play().catch(()=>{}); else v.pause(); }
+function closePlayer(){
+  const v=$('playerVideo');
+  try{ v.pause(); }catch(_){}
+  v.removeAttribute('src'); try{ v.load(); }catch(_){}
+  if(playerURL){ URL.revokeObjectURL(playerURL); playerURL=null; }
+  playerId=null;
+  $('player').classList.remove('open');
+}
+
+/* ---------- item photo gallery ---------- */
+let galURLs=[], pvPhoto=null, pvURL=null;
+function galRevoke(){ galURLs.forEach(u=>{try{URL.revokeObjectURL(u);}catch(_){}}); galURLs=[]; }
+async function openGallery(clipId){
+  const clip=await dbGet(clipId);
+  let ps=[]; try{ ps=await photosByClip(clipId); }catch(_){}
+  galRevoke();
+  $('galTitle').textContent=`${clip&&clip.region?regionLabel(clip.region)+' ':''}${clip?clip.orderNo:''} · 商品 ${ps.length} 件`;
+  const body=$('galBody'); body.innerHTML='';
+  if(!ps.length){ body.innerHTML='<div class="empty" style="grid-column:1/-1">這筆沒有商品照片</div>'; }
+  for(const p of ps){
+    const cell=document.createElement('button'); cell.className='gal-cell'+(p.dupOf?' dup':'');
+    const ph=document.createElement('div'); ph.className='ph';
+    if(hasLocal(p)){
+      const b=await getBlob(p);
+      if(b){ const u=URL.createObjectURL(b); galURLs.push(u); const img=new Image(); img.src=u; img.alt=''; ph.appendChild(img); }
+      else ph.textContent='⚠ 讀取失敗';
+    }else ph.textContent=p.dbxPath?'☁ 點擊從雲端載入':'☁ 本機已清除';
+    const up=[];
+    if(settings.gEnabled)up.push('D'+(p.up.g==='done'?'✓':p.up.g==='err'?'✗':'…'));
+    if(settings.dEnabled)up.push('Dbx'+(p.up.d==='done'?'✓':p.up.d==='err'?'✗':'…'));
+    const cap=document.createElement('div'); cap.className='cap';
+    cap.innerHTML=`#${p.n} <b>${escHtml(p.code)}</b><br>影片 ${fmtClock(p.t)}${up.length?' · '+up.join(' '):''}${p.dupOf?`<br><span class="w">⚠ 也在 ${escHtml(p.dupOf)}</span>`:''}`;
+    cell.appendChild(ph); cell.appendChild(cap);
+    cell.onclick=()=>openPhoto(p);
+    body.appendChild(cell);
+  }
+  $('gallery').classList.add('open');
+}
+function closeGallery(){ $('gallery').classList.remove('open'); setTimeout(galRevoke,350); }
+async function openPhoto(p){
+  pvPhoto=p;
+  const img=$('pvImg');
+  if(pvURL){ try{URL.revokeObjectURL(pvURL);}catch(_){} pvURL=null; }
+  img.removeAttribute('src');
+  $('pvTitle').textContent=`${regionLabel(p.region)?regionLabel(p.region)+' ':''}${p.orderNo||''}`;
+  $('pvCap').innerHTML=`商品 #${p.n}　<b>${escHtml(p.code)}</b><br>${stamp(new Date(p.createdAt))}　影片 ${fmtClock(p.t)}${p.dupOf?`<br><span class="w">⚠ 這件商品也在寄件單 ${escHtml(p.dupOf)} 拍過（可能放錯箱）</span>`:''}`;
+  let clip=null; try{ clip=await dbGet(p.clipId); }catch(_){}
+  $('pvVideo').disabled=!clip||!!clip.videoMissing;
+  $('pvVideo').style.opacity=$('pvVideo').disabled?.4:1;
+  show($('photoView'),true);
+  if(hasLocal(p)){
+    const b=await getBlob(p);
+    if(b){ pvURL=URL.createObjectURL(b); img.src=pvURL; return; }
+  }
+  if(p.dbxPath&&tokens.dropboxRefresh){
+    try{ img.src=await dropboxTempLink(p.dbxPath); }catch(_){ toast('無法從雲端載入照片，請檢查網路'); }
+  }else toast('本機照片已清除，請到雲端「照片」資料夾查看');
+}
+function closePhoto(){ show($('photoView'),false); $('pvImg').removeAttribute('src'); if(pvURL){ try{URL.revokeObjectURL(pvURL);}catch(_){} pvURL=null; } }
+$('closeGallery').onclick=closeGallery;
+$('pvClose').onclick=closePhoto;
+$('pvVideo').onclick=()=>{ if(!pvPhoto)return; const p=pvPhoto; closePhoto(); openPlayer(p.clipId,p.t); };
+$('pvShare').onclick=async()=>{
+  const p=pvPhoto; if(!p)return;
+  if(hasLocal(p)){ const b=await getBlob(p); if(b){ shareBlob(b,p.filename,'image/jpeg'); return; } }
+  if(p.dbxPath&&tokens.dropboxRefresh){ try{ window.open(await dropboxTempLink(p.dbxPath),'_blank'); return; }catch(_){} }
+  toast('本機照片已清除，請到雲端下載');
+};
+
+/* ---------- reset helpers ---------- */
+function goIdleVisualOnly(){stopDraw();clearInterval(recTimer);}
+function goIdle(){
+  camGen++;                 // abandon any camera request still in flight
+  goIdleVisualOnly();
+  stopScanEngine();
+  releaseCamera();
+  canvas.style.display='none'; preview.style.display='none';
+  currentOrder=''; currentRegion=''; state='idle'; render(); setStatus('就緒');
+}
+function stopAll(){ goIdle(); }
+function handleCamError(e){
+  console.error(e);
+  releaseCamera();          // don't leave the camera or mic running after a failure
+  const name=(e&&e.name)||'';
+  let m='無法開啟相機';
+  if(name==='NotAllowedError')m='相機權限被拒。請到 Safari 設定 → 這個網站 → 允許相機，再重試。';
+  else if(name==='NotFoundError')m='找不到相機裝置。';
+  else if(name==='NotReadableError'||name==='AbortError')m='相機被其他程式佔用。請關掉其他相機 App（或重開機）後再試。';
+  else if(location.protocol!=='https:'&&location.hostname!=='localhost')m='需要 HTTPS 才能使用相機。請用 https 網址開啟。';
+  else if(name)m='相機錯誤：'+name;
+  toast(m); setStatus(m);
+  const hint=$('idleHint'); if(hint){ hint.innerHTML='<p class="big">相機無法開啟</p><p>'+m+'</p>'; }
+  state='idle'; render();
+}
+
+/* ========================================================================
+   GOOGLE DRIVE  (GIS token model, scope = drive.file)
+   ======================================================================== */
+let gTokenClient=null, gAccess=null, gExp=0;
+function gReady(){return settings.gEnabled && settings.gClientId && typeof google!=='undefined' && google.accounts;}
+function initGoogle(){
+  if(!settings.gClientId || typeof google==='undefined' || !google.accounts) return;
+  try{
+    gTokenClient=google.accounts.oauth2.initTokenClient({
+      client_id:settings.gClientId,
+      scope:'https://www.googleapis.com/auth/drive.file',
+      callback:(resp)=>{ if(resp&&resp.access_token){gAccess=resp.access_token;gExp=Date.now()+(resp.expires_in||3500)*1000;refreshDots();if(gWaiters.length){gWaiters.forEach(r=>r());gWaiters=[];}} }
+    });
+  }catch(e){console.error(e);}
+}
+let gWaiters=[];
+function gToken(interactive){
+  return new Promise((res,rej)=>{
+    if(gAccess&&Date.now()<gExp-30000){return res(gAccess);}
+    if(!gTokenClient){initGoogle();}
+    if(!gTokenClient)return rej(new Error('Google 未設定'));
+    let settled=false, t=null;
+    const waiter=()=>{ if(settled)return; settled=true; clearTimeout(t); res(gAccess); };
+    gWaiters.push(waiter);
+    t=setTimeout(()=>{ if(settled)return; settled=true; gWaiters=gWaiters.filter(w=>w!==waiter); rej(new Error('Google 授權逾時，請到設定重新連結 Google')); },20000);
+    try{ gTokenClient.requestAccessToken({prompt: interactive?'consent':''}); }
+    catch(e){ if(!settled){ settled=true; clearTimeout(t); rej(e); } }
+  });
+}
+async function gEnsureFolder(tok){
+  if(tokens.gFolderId)return tokens.gFolderId;
+  const name=settings.gFolder||MODE.defFolder;
+  const r=await fetch('https://www.googleapis.com/drive/v3/files',{method:'POST',headers:{'Authorization':'Bearer '+tok,'Content-Type':'application/json'},body:JSON.stringify({name,mimeType:'application/vnd.google-apps.folder'})});
+  if(!r.ok)throw new Error('建立 Drive 資料夾失敗');
+  const j=await r.json(); tokens.gFolderId=j.id; saveTok(); return j.id;
+}
+/* item photos go to a "照片" sub-folder inside the main Drive folder */
+async function gEnsurePhotoFolder(tok){
+  if(tokens.gPhotoFolderId)return tokens.gPhotoFolderId;
+  const parent=await gEnsureFolder(tok);
+  const r=await fetch('https://www.googleapis.com/drive/v3/files',{method:'POST',headers:{'Authorization':'Bearer '+tok,'Content-Type':'application/json'},body:JSON.stringify({name:'照片',mimeType:'application/vnd.google-apps.folder',parents:[parent]})});
+  if(!r.ok)throw new Error('建立 Drive 照片資料夾失敗');
+  const j=await r.json(); tokens.gPhotoFolderId=j.id; saveTok(); return j.id;
+}
+async function gUpload(rec,tok,blob,inFolder){
+  const folderId=inFolder||await gEnsureFolder(tok);
+  const meta={name:rec.filename,parents:[folderId]};
+  const init=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable',{
+    method:'POST',headers:{'Authorization':'Bearer '+tok,'Content-Type':'application/json; charset=UTF-8','X-Upload-Content-Type':rec.mime},body:JSON.stringify(meta)});
+  if(!init.ok)throw new Error('Drive 初始化失敗 '+init.status);
+  const session=init.headers.get('Location');
+  let body; try{ body=await blob.arrayBuffer(); }catch(_){ throw new Error('本機影片讀取失敗（檔案可能已毀損）'); }
+  if(body.byteLength!==blob.size)throw new Error('本機影片讀取不完整');
+  const put=await fetch(session,{method:'PUT',headers:{'Content-Type':rec.mime},body});
+  if(!put.ok)throw new Error('Drive 上傳失敗 '+put.status);
+  return true;
+}
+
+/* ========================================================================
+   DROPBOX  (PKCE + refresh token, scope = files.content.write/read)
+   ======================================================================== */
+function b64url(buf){return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
+async function pkce(){const a=new Uint8Array(64);crypto.getRandomValues(a);const v=b64url(a.buffer);const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v));return{verifier:v,challenge:b64url(h)};}
+function redirectUri(){
+  const host=location.hostname.replace(/\.+$/,'');            // drop any stray trailing dot
+  const port=location.port?(':'+location.port):'';
+  let path=location.pathname.replace(/\/{2,}/g,'/');           // collapse accidental double slashes
+  return location.protocol+'//'+host+port+path;
+}
+async function dropboxConnect(){
+  if(!settings.dAppKey){toast('請先填入 Dropbox App key');return;}
+  const {verifier,challenge}=await pkce();
+  const state=MODE.key+':'+b64url(crypto.getRandomValues(new Uint8Array(16)).buffer);
+  sessionStorage.setItem(MODE.ns+'.dbx_verifier',verifier);
+  sessionStorage.setItem(MODE.ns+'.dbx_state',state);
+  settings.dAppKey=$('dAppKey').value.trim(); saveSet();
+  const u=new URL('https://www.dropbox.com/oauth2/authorize');
+  u.searchParams.set('client_id',settings.dAppKey);
+  u.searchParams.set('response_type','code');
+  u.searchParams.set('code_challenge',challenge);
+  u.searchParams.set('code_challenge_method','S256');
+  u.searchParams.set('token_access_type','offline');
+  u.searchParams.set('redirect_uri',redirectUri());
+  u.searchParams.set('state',state);
+  location.href=u.toString();
+}
+async function dropboxHandleRedirect(){
+  const p=new URLSearchParams(location.search);
+  const code=p.get('code'); if(!code){ if(p.get('error')){ history.replaceState({},'',redirectUri()); toast('Dropbox 連結已取消'); } return; }
+  const verifier=sessionStorage.getItem(MODE.ns+'.dbx_verifier');
+  const want=sessionStorage.getItem(MODE.ns+'.dbx_state');
+  history.replaceState({},'',redirectUri());
+  sessionStorage.removeItem(MODE.ns+'.dbx_verifier'); sessionStorage.removeItem(MODE.ns+'.dbx_state');
+  if(!verifier||!settings.dAppKey||!want||p.get('state')!==want){ toast('Dropbox 連結失敗，請在「'+MODE.name+'」模式重新按「連結 Dropbox」'); return; }
+  try{
+    const body=new URLSearchParams({code,grant_type:'authorization_code',client_id:settings.dAppKey,code_verifier:verifier,redirect_uri:redirectUri()});
+    const r=await fetch('https://api.dropboxapi.com/oauth2/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
+    const j=await r.json();
+    if(j.refresh_token){tokens.dropboxRefresh=j.refresh_token;tokens.dropboxAccess=j.access_token;tokens.dropboxExp=Date.now()+(j.expires_in||14000)*1000;saveTok();settings.dEnabled=true;saveSet();toast('Dropbox 已連結（'+MODE.name+'）');refreshDots();}
+    else{toast('Dropbox 連結失敗');}
+  }catch(e){console.error(e);toast('Dropbox 連結失敗');}
+}
+async function dropboxToken(){
+  if(tokens.dropboxAccess&&Date.now()<tokens.dropboxExp-30000)return tokens.dropboxAccess;
+  if(!tokens.dropboxRefresh)throw new Error('Dropbox 未連結');
+  const body=new URLSearchParams({grant_type:'refresh_token',refresh_token:tokens.dropboxRefresh,client_id:settings.dAppKey});
+  let r;
+  try{ r=await fetchRetry('https://api.dropboxapi.com/oauth2/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body}); }
+  catch(e){ throw new Error('連不上 Dropbox（網路問題），請檢查網路'); }
+  const j=await r.json().catch(()=>({}));
+  if(!j.access_token)throw new Error('Dropbox 授權失效，請到設定重新連結 Dropbox');
+  tokens.dropboxAccess=j.access_token;tokens.dropboxExp=Date.now()+(j.expires_in||14000)*1000;saveTok();
+  return j.access_token;
+}
+function dbxEsc(s){return s.replace(/[\u007f-\uffff]/g,c=>'\\u'+('0000'+c.charCodeAt(0).toString(16)).slice(-4));}
+/* retry a fetch a few times on network-level failures (iOS Safari "Load failed") */
+async function fetchRetry(url,opts,tries){
+  tries=tries||4; let lastErr;
+  for(let i=0;i<tries;i++){
+    const ctrl=new AbortController();
+    const timer=setTimeout(()=>{try{ctrl.abort();}catch(_){}},60000);   // don't hang forever on a stalled connection
+    try{ return await fetch(url,Object.assign({},opts,{signal:ctrl.signal})); }
+    catch(e){ lastErr=e; await new Promise(r=>setTimeout(r,800*(i+1))); }
+    finally{ clearTimeout(timer); }
+  }
+  throw lastErr;
+}
+/* XHR upload — far more reliable than fetch for large bodies on iOS Safari */
+/* stallMs = give up only when NOTHING has moved for this long — a slow but working
+   connection is allowed to take as long as it needs */
+function xhrRequest(url,headers,body,stallMs){
+  return new Promise((resolve,reject)=>{
+    const xhr=new XMLHttpRequest();
+    let done=false, stall=null;
+    const finish=(fn)=>{ if(done)return; done=true; clearTimeout(stall); fn(); };
+    const arm=()=>{ clearTimeout(stall); stall=setTimeout(()=>finish(()=>{ try{xhr.abort();}catch(_){} reject(new Error('網路停頓逾時')); }),stallMs||60000); };
+    try{ xhr.open('POST',url,true); }catch(e){ reject(e); return; }
+    try{ for(const k in headers) xhr.setRequestHeader(k,headers[k]); }catch(e){ reject(e); return; }
+    if(xhr.upload)xhr.upload.onprogress=arm;
+    xhr.onprogress=arm;
+    xhr.onload=()=>finish(()=>resolve({ok:xhr.status>=200&&xhr.status<300,status:xhr.status,text:()=>Promise.resolve(xhr.responseText||''),json:()=>{try{return Promise.resolve(JSON.parse(xhr.responseText||'{}'));}catch(_){return Promise.resolve({});}}}));
+    xhr.onerror=()=>finish(()=>reject(new Error('Load failed')));
+    xhr.onabort=()=>finish(()=>reject(new Error('已中斷')));
+    arm();
+    try{ xhr.send(body); }catch(e){ finish(()=>reject(e)); }
+  });
+}
+/* retries network drops AND temporary server trouble (429 / 5xx) on the SAME piece,
+   and refreshes an expired access token (401). headers may be a function → rebuilt per try. */
+async function xhrRetry(url,headers,body,tries){
+  tries=tries||5; let lastErr;
+  for(let i=0;i<tries;i++){
+    try{
+      const h=typeof headers==='function'?await headers():headers;
+      const r=await xhrRequest(url,h,body);
+      if(r.status===429||r.status>=500){ lastErr=new Error('Dropbox 伺服器暫時忙碌（'+r.status+'）'); await new Promise(res=>setTimeout(res,1500*(i+1))); continue; }
+      if(r.status===401&&i<tries-1){ tokens.dropboxAccess=null; tokens.dropboxExp=0; lastErr=new Error('Dropbox 授權過期'); continue; }
+      return r;
+    }catch(e){ lastErr=e; await new Promise(res=>setTimeout(res,800*(i+1))); }
+  }
+  throw lastErr;
+}
+async function saveDbxProgress(id,session_id,offset,total){
+  if(!id)return;
+  const r=await dbGet(id); if(!r)return;
+  r._dbx={session_id,offset};
+  if(r.up)r.up.dprog=total?Math.round(offset/total*100):0;
+  await dbPut(r); refreshHistory();
+}
+async function clearDbxProgress(id){
+  if(!id)return;
+  const r=await dbGet(id); if(!r)return;
+  r._dbx=null; if(r.up)r.up.dprog=null; await dbPut(r);
+}
+function dbxPathFor(rec){
+  const folder=(settings.dFolder||'').trim();
+  return '/'+(folder?folder.replace(/^\/|\/$/g,'')+'/':'')+rec.filename;
+}
+/* Dropbox content_hash: SHA-256 of each 4MB block, then SHA-256 of the joined digests.
+   Reading the whole file here also proves the local copy is fully readable. */
+async function dbxContentHash(blob){
+  const BLOCK=4*1024*1024, parts=[];
+  for(let o=0;o<blob.size;o+=BLOCK){
+    let buf;
+    try{ buf=await blob.slice(o,Math.min(o+BLOCK,blob.size)).arrayBuffer(); }
+    catch(_){ throw new Error('本機影片讀取失敗（檔案可能已毀損）'); }
+    parts.push(new Uint8Array(await crypto.subtle.digest('SHA-256',buf)));
+  }
+  const cat=new Uint8Array(parts.length*32); parts.forEach((p,i)=>cat.set(p,i*32));
+  const h=new Uint8Array(await crypto.subtle.digest('SHA-256',cat));
+  return Array.from(h).map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+async function dbxApi(endpoint,args){
+  const tok=await dropboxToken();
+  return xhrRequest('https://api.dropboxapi.com/2/'+endpoint,{'Authorization':'Bearer '+tok,'Content-Type':'application/json'},JSON.stringify(args),30000);
+}
+async function dropboxUpload(rec,blob){
+  await dropboxToken();             // fail fast if Dropbox isn't linked
+  const path=dbxPathFor(rec);
+  const size=blob.size;
+  const localHash=await dbxContentHash(blob);   // fingerprint of the good local file
+  const CHUNK=4*1024*1024;          // small pieces — iOS Safari fails uploading big bodies in one request
+  const SINGLE_LIMIT=CHUNK;         // anything over one chunk uses the resumable session
+  const post=async(url,arg,body)=>{
+    // read the piece fully into memory first; never send a partially-read body
+    let b;
+    try{ b=await body.arrayBuffer(); }catch(_){ throw new Error('本機影片讀取失敗（檔案可能已毀損）'); }
+    if(b.byteLength!==body.size)throw new Error('本機影片讀取不完整');
+    // token is fetched per attempt so a long upload survives the access token expiring
+    const headers=async()=>({'Authorization':'Bearer '+(await dropboxToken()),'Dropbox-API-Arg':dbxEsc(JSON.stringify(arg)),'Content-Type':'application/octet-stream'});
+    return xhrRetry(url,headers,b,6);   // XHR is far more reliable than fetch for uploads on iOS Safari
+  };
+  // compare what Dropbox stored with the local file; a mismatch is deleted so it can't pass as evidence
+  const verify=async(r)=>{
+    const m=await r.json().catch(()=>({}));
+    const p=m.path_lower||m.path_display||path;
+    if(m.size!==size || (m.content_hash && m.content_hash!==localHash)){
+      try{ await dbxApi('files/delete_v2',{path:p}); }catch(_){}
+      await clearDbxProgress(rec.id);
+      throw new Error('上傳後比對不符（雲端檔案不完整），已刪除雲端壞檔，稍後會自動重傳');
+    }
+    return {path:p, verified:!!m.content_hash};
+  };
+
+  // tiny file → one request (with retry)
+  if(size<=SINGLE_LIMIT){
+    const r=await post('https://content.dropboxapi.com/2/files/upload',{path,mode:'add',autorename:true,mute:true},blob);
+    if(!r.ok){const t=await r.text();throw new Error('Dropbox '+r.status+'：'+t.slice(0,160));}
+    return verify(r);
+  }
+
+  // everything else → RESUMABLE chunked session in small 4MB pieces (survives iOS/network limits)
+  let sid=null, offset=0;
+  if(rec._dbx&&rec._dbx.session_id){ sid=rec._dbx.session_id; offset=rec._dbx.offset||0; }  // resume where we left off
+
+  if(!sid){
+    const first=blob.slice(0,Math.min(CHUNK,size));
+    let r=await post('https://content.dropboxapi.com/2/files/upload_session/start',{close:false},first);
+    if(!r.ok){const t=await r.text();throw new Error('Dropbox start '+r.status+'：'+t.slice(0,140));}
+    sid=(await r.json()).session_id; offset=Math.min(CHUNK,size);
+    await saveDbxProgress(rec.id,sid,offset,size);
+  }
+
+  while(offset<size){
+    const end=Math.min(offset+CHUNK,size);
+    if(end>=size)break;   // final chunk goes to finish
+    let r=await post('https://content.dropboxapi.com/2/files/upload_session/append_v2',{cursor:{session_id:sid,offset},close:false},blob.slice(offset,end));
+    if(!r.ok){
+      const t=await r.text();
+      const m=t.match(/"correct_offset":\s*(\d+)/);
+      if(m){ offset=parseInt(m[1],10); await saveDbxProgress(rec.id,sid,offset,size); continue; }
+      await clearDbxProgress(rec.id);   // session likely dead → next retry starts fresh
+      throw new Error('Dropbox append '+r.status+'：'+t.slice(0,140));
+    }
+    offset=end;
+    await saveDbxProgress(rec.id,sid,offset,size);
+  }
+
+  let r=await post('https://content.dropboxapi.com/2/files/upload_session/finish',{cursor:{session_id:sid,offset},commit:{path,mode:'add',autorename:true,mute:true}},blob.slice(offset,size));
+  if(!r.ok){
+    const t=await r.text();
+    await clearDbxProgress(rec.id);
+    throw new Error('Dropbox finish '+r.status+'：'+t.slice(0,160));
+  }
+  await clearDbxProgress(rec.id);
+  return verify(r);
+}
+/* get a temporary streaming URL for a file already in Dropbox (for cloud playback) */
+async function dropboxTempLink(path){
+  const tok=await dropboxToken();
+  const r=await xhrRequest('https://api.dropboxapi.com/2/files/get_temporary_link',{'Authorization':'Bearer '+tok,'Content-Type':'application/json'},JSON.stringify({path}),30000);
+  if(!r.ok)throw new Error('取得雲端連結失敗 '+r.status);
+  const j=await r.json(); if(!j.link)throw new Error('雲端連結無效');
+  return j.link;
+}
+
+/* ========================================================================
+   UPLOAD ORCHESTRATION
+   ======================================================================== */
+/* is the stored video actually readable? (catches truncated/corrupt recordings) */
+async function blobReadable(blob){
+  try{ if(!blob||!blob.size)return false; await blob.slice(0,Math.min(blob.size,2048)).arrayBuffer(); return true; }
+  catch(_){ return false; }
+}
+const uploadingIds=new Set();   // never run two uploads of the same clip at once
+async function uploadRecord(id){
+  if(uploadingIds.has(id))return;
+  uploadingIds.add(id);
+  try{ await uploadRecordInner(id); }
+  finally{ uploadingIds.delete(id); }
+}
+async function uploadRecordInner(id){
+  await uploadClipVideo(id);
+  await uploadClipPhotos(id);
+  refreshHistory();
+}
+async function uploadClipVideo(id){
+  const rec=await dbGet(id); if(!rec)return;
+  if(!hasLocal(rec)){ return; }   // local file already cleared after a verified upload
+  const blob=await getBlob(rec);
+  // corrupt file → don't waste retries; flag it so it's obvious it needs re-recording
+  if(!blob || !(await blobReadable(blob)) || (await verifyPlayable(blob))===false){
+    rec.corrupt=true;
+    const msg='影片檔案毀損（錄影可能中斷），無法上傳，建議刪除重錄';
+    if(settings.gEnabled){rec.up.g='err';rec.up.gmsg=msg;}
+    if(settings.dEnabled){rec.up.d='err';rec.up.dmsg=msg;}
+    await dbPut(rec); refreshHistory();
+    bgStatus('⚠ 影片檔案毀損，無法上傳');
+    return;
+  }
+  const jobs=[];
+  if(rec.corrupt){ rec.corrupt=false; await dbPut(rec); }
+  // only (re)upload clouds that haven't already succeeded — avoids duplicate files on retry
+  if(settings.gEnabled&&settings.gClientId&&rec.up.g!=='done'){ jobs.push(runUpload(rec,'g',blob)); }
+  if(settings.dEnabled&&tokens.dropboxRefresh&&rec.up.d!=='done'){ jobs.push(runUpload(rec,'d',blob)); }
+  if(!jobs.length){ if(!(settings.gEnabled||settings.dEnabled))bgStatus(`已存檔 <b>${escHtml(rec.filename)}</b>（僅本機，未設定雲端）`); refreshHistory(); return; }
+  bgStatus('上傳中…');
+  await Promise.allSettled(jobs);
+  const r2=await dbGet(id);
+  const parts=[];
+  if(settings.gEnabled)parts.push('Drive '+(r2.up.g==='done'?'✓':'✗'));
+  if(settings.dEnabled)parts.push('Dropbox '+(r2.up.d==='done'?'✓':'✗'));
+  bgStatus(parts.join('　')||'已存檔');
+  await maybeAutoClean(id);
+  refreshHistory();
+}
+/* ---------- item photos upload ---------- */
+function photoPending(p){
+  if(!p||!p.up||!hasLocal(p))return false;
+  if(settings.gEnabled&&settings.gClientId&&p.up.g!=='done')return true;
+  if(settings.dEnabled&&tokens.dropboxRefresh&&p.up.d!=='done')return true;
+  return false;
+}
+function niceUpErr(e){
+  let msg=String((e&&e.message)||e);
+  if(/load failed|failed to fetch|networkerror/i.test(msg))msg='網路連線中斷，稍後會自動再試（或按重新上傳）';
+  return msg;
+}
+async function uploadClipPhotos(clipId){
+  let ps=[]; try{ ps=await photosByClip(clipId); }catch(_){ return; }
+  const todo=ps.filter(photoPending);
+  if(!todo.length)return;
+  let i=0;
+  for(const p of todo){
+    i++; bgStatus(`上傳商品照片 ${i}/${todo.length}…`);
+    await uploadPhotoOne(p.id);
+  }
+  const after=await photosByClip(clipId);
+  const left=after.filter(photoPending).length;
+  bgStatus(left?`商品照片：${after.length-left}/${after.length} 已上傳，${left} 張稍後補傳`:`商品照片 ${after.length} 張 ✓ 已上傳`);
+}
+async function uploadPhotoOne(pid){
+  const p=await photoGet(pid); if(!p||!hasLocal(p))return;
+  const blob=await getBlob(p);
+  if(!blob||!blob.size){
+    const msg='照片檔讀取失敗';
+    if(settings.gEnabled){p.up.g='err';p.up.gmsg=msg;} if(settings.dEnabled){p.up.d='err';p.up.dmsg=msg;}
+    await photoPut(p); return;
+  }
+  const jobs=[];
+  if(settings.gEnabled&&settings.gClientId&&p.up.g!=='done')jobs.push(runPhotoUpload(pid,'g',blob));
+  if(settings.dEnabled&&tokens.dropboxRefresh&&p.up.d!=='done')jobs.push(runPhotoUpload(pid,'d',blob));
+  await Promise.allSettled(jobs);
+  await maybeAutoCleanPhoto(pid);
+}
+async function runPhotoUpload(pid,which,blob){
+  let p=await photoGet(pid); if(!p)return;
+  p.up[which]='up'; await photoPut(p);
+  try{
+    let res=null;
+    if(which==='g'){ const tok=await gToken(false); const fid=await gEnsurePhotoFolder(tok); await gUpload(p,tok,blob,fid); }
+    else{ res=await dropboxUpload({id:null,filename:'照片/'+p.filename},blob); }
+    p=await photoGet(pid); if(!p)return;
+    p.up[which]='done'; p.up[which+'msg']='';
+    if(which==='d'&&res){ p.dbxPath=res.path; p.up.dverified=res.verified; }
+    await photoPut(p);
+  }catch(e){
+    console.error('photo',which,e);
+    p=await photoGet(pid); if(p){ p.up[which]='err'; p.up[which+'msg']=niceUpErr(e); await photoPut(p); }
+  }
+}
+async function maybeAutoCleanPhoto(pid){
+  if(!settings.autoClean)return;
+  const p=await photoGet(pid); if(!p||!hasLocal(p))return;
+  if(!(settings.gEnabled||settings.dEnabled))return;
+  const gOk=!settings.gEnabled || p.up.g==='done';
+  const dOk=!settings.dEnabled || (p.up.d==='done' && p.up.dverified);
+  if(gOk&&dOk){ await dropLocalPhoto(p); }
+}
+/* clips that still have something (video or item photos) to upload */
+async function pendingClips(){
+  const all=await dbAll();
+  let ps=[]; try{ ps=await photoAll(); }catch(_){}
+  const withPhotos=new Set(ps.filter(photoPending).map(p=>p.clipId));
+  return all.filter(r=>cloudPending(r)||withPhotos.has(r.id));
+}
+
+/* delete the local video once every enabled cloud has it (keeps the record, frees the space) */
+async function maybeAutoClean(id){
+  if(!settings.autoClean)return;
+  const r=await dbGet(id); if(!r||!hasLocal(r))return;
+  if(!(settings.gEnabled||settings.dEnabled))return;
+  const gOk=!settings.gEnabled || r.up.g==='done';
+  const dOk=!settings.dEnabled || (r.up.d==='done' && r.up.dverified);   // only once the cloud copy matched byte-for-byte
+  if(gOk&&dOk){ await dropLocal(r); }
+}
+/* manually clear local copies of everything already uploaded */
+async function cleanUploaded(){
+  const all=await dbAll();
+  const uploaded=all.filter(r=>hasLocal(r)&&!r.corrupt&&(settings.gEnabled||settings.dEnabled)&&!cloudPending(r));
+  const targets=uploaded.filter(r=>!settings.dEnabled||(r.up&&r.up.dverified));
+  const unverified=uploaded.length-targets.length;
+  let ps=[]; try{ ps=await photoAll(); }catch(_){}
+  const pTargets=ps.filter(p=>hasLocal(p)&&(settings.gEnabled||settings.dEnabled)&&!photoPending(p)&&(!settings.dEnabled||(p.up&&p.up.dverified)));
+  if(!targets.length&&!pTargets.length){ toast(unverified?`有 ${unverified} 支還沒驗證雲端檔案，請先按「檢查全部」`:'沒有可清除的已上傳影片或照片'); return; }
+  if(!confirm(`清除 ${targets.length} 支影片、${pTargets.length} 張商品照片的手機檔案？\n（都已成功上傳，雲端仍保留，可釋放空間；之後要從雲端查看）`))return;
+  for(const r of targets){ await dropLocal(r); }
+  for(const p of pTargets){ await dropLocalPhoto(p); }
+  refreshHistory(); checkStorage();
+  toast(`已清除 ${targets.length} 支影片、${pTargets.length} 張照片的手機檔案`);
+}
+async function runUpload(rec,which,blob){
+  const fresh=await dbGet(rec.id); if(!fresh)return;
+  fresh.up[which]='up'; await dbPut(fresh); refreshHistory();
+  try{
+    let res=null;
+    if(which==='g'){ const tok=await gToken(false); await gUpload(fresh,tok,blob); }
+    else{ res=await dropboxUpload(fresh,blob); }
+    const f2=await dbGet(rec.id); f2.up[which]='done'; f2.up[which+'msg']='';
+    if(which==='d'&&res){ f2.dbxPath=res.path; f2.up.dverified=res.verified; }
+    await dbPut(f2);
+  }catch(e){
+    console.error(which,e);
+    let msg=String((e&&e.message)||e);
+    if(/load failed|failed to fetch|networkerror/i.test(msg))msg='網路連線中斷，稍後會自動再試（或按重新上傳）';
+    const f2=await dbGet(rec.id); if(f2){f2.up[which]='err'; f2.up[which+'msg']=msg; await dbPut(f2);}
+  }
+  refreshHistory();
+}
+
+/* ---------- pending detection + batch / auto retry ---------- */
+function cloudPending(r){
+  if(!r||!r.up||r.corrupt||!hasLocal(r))return false;
+  if(settings.gEnabled&&settings.gClientId&&r.up.g!=='done')return true;
+  if(settings.dEnabled&&tokens.dropboxRefresh&&r.up.d!=='done')return true;
+  return false;
+}
+let retryRunning=false;
+async function uploadPending(list,opts){
+  opts=opts||{};
+  if(retryRunning){ if(opts.announce)toast('上傳處理進行中…'); return; }
+  if(!list.length){ if(opts.announce)toast('沒有待補傳的項目'); return; }
+  retryRunning=true;
+  if(opts.announce)toast(`開始補傳 ${list.length} 筆…`);
+  try{ for(const r of list){ await uploadRecord(r.id); } }
+  finally{ retryRunning=false; refreshHistory(); if(opts.announce)toast('補傳處理完成'); }
+}
+async function retryAllPending(){ await uploadPending(await pendingClips(),{announce:true}); }
+async function autoRetryTick(){
+  if(!settings.autoRetry||retryRunning||!navigator.onLine)return;
+  if(!(settings.gEnabled||settings.dEnabled))return;
+  await uploadPending(await pendingClips(),{announce:false});
+}
+let autoRetryTimer=null;
+function startAutoRetry(){ if(autoRetryTimer)clearInterval(autoRetryTimer); autoRetryTimer=setInterval(autoRetryTick,60000); }
+
+/* scan every saved video and flag the ones that won't play */
+let checkingAll=false;
+let historyFilter='all';   // 'all' | 'problem'
+async function checkAllVideos(){
+  if(checkingAll){ return; }
+  checkingAll=true;
+  const all=await dbAll();
+  toast(`檢查中… 共 ${all.length} 支影片`);
+  let bad=0, cloudBad=0;
+  for(const r of all){
+    if(!hasLocal(r))continue;   // already uploaded & cleared locally — nothing to check
+    const b=await getBlob(r);
+    const ok=!!b && (await blobReadable(b)) && (await verifyPlayable(b))!==false;
+    if(!ok){ bad++; if(!r.corrupt){ r.corrupt=true; await dbPut(r); } continue; }
+    if(r.corrupt){ r.corrupt=false; await dbPut(r); }
+    // already marked ✓ in Dropbox but never verified (older versions) → compare the cloud file now
+    if(settings.dEnabled&&tokens.dropboxRefresh&&r.up&&r.up.d==='done'&&!r.up.dverified&&!uploadingIds.has(r.id)){
+      try{
+        const localHash=await dbxContentHash(b);
+        const p=r.dbxPath||dbxPathFor(r);
+        const res=await dbxApi('files/get_metadata',{path:p});
+        const m=res.ok?await res.json():null;
+        if(m&&m.size===b.size&&m.content_hash===localHash){ r.up.dverified=true; r.dbxPath=m.path_lower||p; }
+        else{
+          if(m){ try{ await dbxApi('files/delete_v2',{path:p}); }catch(_){} }
+          cloudBad++; r.up.d='err'; r.up.dverified=false; delete r.dbxPath; r._dbx=null;
+          r.up.dmsg='雲端檔案與手機不一致（可能已毀損），已刪除雲端壞檔並重新排入上傳';
+        }
+        await dbPut(r);
+      }catch(e){ console.warn('cloud verify',r.id,e); }
+    }
+  }
+  checkingAll=false;
+  if(bad||cloudBad){ historyFilter='problem'; }
+  refreshHistory();
+  const msg=[]; if(bad)msg.push(`${bad} 支手機檔毀損`); if(cloudBad)msg.push(`${cloudBad} 支雲端檔有問題（將自動重傳）`);
+  toast(msg.length?`檢查完成：${msg.join('、')}`:'✓ 檢查完成：全部影片正常');
+  if(cloudBad){ uploadPending(await pendingClips(),{announce:false}); }
+}
+
+/* ========================================================================
+   HISTORY VIEW
+   ======================================================================== */
+/* uploads report progress every few seconds — coalesce re-renders so the list doesn't thrash */
+let histTimer=null, histAgain=false;
+function refreshHistory(){
+  if(histTimer){ histAgain=true; return; }
+  renderHistory();
+  histTimer=setTimeout(()=>{ histTimer=null; if(histAgain){ histAgain=false; refreshHistory(); } },400);
+}
+async function renderHistory(){
+  refreshModeCounts();
+  const view=$('historyView'), wrap=$('histList');
+  if(view.style.display!=='block')return; // only render when visible
+  const all=await dbAll();
+  let photos=[]; try{ photos=await photoAll(); }catch(_){}
+  const byClip=new Map();
+  for(const p of photos){ if(!byClip.has(p.clipId))byClip.set(p.clipId,[]); byClip.get(p.clipId).push(p); }
+  byClip.forEach(a=>a.sort((x,y)=>x.n-y.n));
+  const keepScroll=view.scrollTop;          // re-render must not throw the user back to the top
+  if(!all.length){ wrap.innerHTML=`<div class="empty">還沒有出貨紀錄。<br>回到「錄影」分頁，掃描第一筆${MODE.docWord}吧。</div>`; return; }
+  wrap.innerHTML='';
+  const esc=escHtml;
+  const photoPend=id=>(byClip.get(id)||[]).some(photoPending);
+  const isProblem=r=>cloudPending(r)||r.corrupt||r.videoMissing||photoPend(r.id);
+  const problemCount=all.filter(isProblem).length;
+  const nN=all.filter(r=>r.region==='N').length, nS=all.filter(r=>r.region==='S').length;
+  // filter chips + check-all
+  const fr=document.createElement('div'); fr.className='filter-row';
+  fr.innerHTML=`
+    <button class="fchip ${historyFilter==='all'?'on':''}" data-f="all">全部 ${all.length}</button>
+    ${(nN||nS)?`<button class="fchip ${historyFilter==='N'?'on':''}" data-f="N">北區 ${nN}</button><button class="fchip ${historyFilter==='S'?'on':''}" data-f="S">南區 ${nS}</button>`:''}
+    <button class="fchip ${historyFilter==='problem'?'on':''}" data-f="problem">未上傳/毀損 ${problemCount}</button>
+    <button class="fchip check" id="checkAll">檢查全部</button>
+    <button class="fchip clean" id="cleanUp">清除已上傳</button>`;
+  wrap.appendChild(fr);
+  fr.querySelectorAll('button[data-f]').forEach(b=>b.onclick=()=>{ historyFilter=b.dataset.f; refreshHistory(); });
+  fr.querySelector('#checkAll').onclick=()=>checkAllVideos();
+  fr.querySelector('#cleanUp').onclick=()=>cleanUploaded();
+  // storage usage line
+  const su=document.createElement('div'); su.className='storage-line'; su.id='storageLine'; su.textContent='本機空間計算中…';
+  wrap.appendChild(su);
+  if(navigator.storage&&navigator.storage.estimate){
+    navigator.storage.estimate().then(({usage,quota})=>{
+      const gb=b=>(b/1073741824).toFixed(2);
+      const pct=quota?Math.round(usage/quota*100):0;
+      su.innerHTML=`本機影片與照片約佔 <b>${gb(usage)} GB</b>（可用上限約 ${gb(quota)} GB，已用 ${pct}%）`;
+      if(pct>=80)su.classList.add('warn');
+    }).catch(()=>{ su.textContent=''; });
+  }
+
+  // batch bar: how many still need uploading (video or photos)
+  const pendCount=all.filter(r=>cloudPending(r)||photoPend(r.id)).length;
+  if(settings.gEnabled||settings.dEnabled){
+    const bar=document.createElement('div'); bar.className='batch-bar';
+    if(pendCount>0){
+      bar.innerHTML=`<div class="batch-txt">尚有 <b>${pendCount}</b> 筆影片/照片未成功上傳</div><button id="batchRetry">↻ 全部重新上傳</button>`;
+    }else{
+      bar.className='batch-bar ok';
+      bar.innerHTML=`<div class="batch-txt">✓ 全部已上傳雲端</div>`;
+    }
+    wrap.appendChild(bar);
+    const br=bar.querySelector('#batchRetry'); if(br)br.onclick=()=>retryAllPending();
+  }
+
+  // search: 寄件單號 or 商品碼 (find which box / video an item went into)
+  const q=($('hSearch').value||'').trim().toLowerCase();
+  let list = historyFilter==='problem' ? all.filter(isProblem)
+           : (historyFilter==='N'||historyFilter==='S') ? all.filter(r=>r.region===historyFilter) : all;
+  const hitsFor=new Map();
+  if(q){
+    list=list.filter(r=>{
+      const hits=(byClip.get(r.id)||[]).filter(p=>String(p.code).toLowerCase().includes(q));
+      if(hits.length)hitsFor.set(r.id,hits);
+      return String(r.orderNo||'').toLowerCase().includes(q)||hits.length>0;
+    });
+  }
+  if(!list.length){ const e=document.createElement('div'); e.className='empty'; e.innerHTML= q?'找不到符合的寄件單或商品碼':historyFilter==='problem' ? '沒有未上傳或毀損的影片 ✓' : '沒有紀錄。'; wrap.appendChild(e); view.scrollTop=keepScroll; return; }
+  for(const r of list){
+    const el=document.createElement('div');el.className='rec-item';
+    const badge=(label,st,prog)=>{const cls=st==='done'?'ok':st==='err'?'err':st==='up'?'up':'';let ic=st==='done'?'✓':st==='err'?'✗':st==='up'?'⟳':'·';if(st==='up'&&prog)ic='⟳ '+prog+'%';return `<span class="badge ${cls}">${label} ${ic}</span>`;};
+    const ps=byClip.get(r.id)||[];
+    const nDup=ps.filter(p=>p.dupOf).length;
+    const pBadge=(label,key)=>{ const done=ps.filter(p=>p.up&&p.up[key]==='done').length, err=ps.some(p=>p.up&&p.up[key]==='err'); const cls=done===ps.length?'ok':err?'err':'up'; return `<span class="badge ${cls}">照片 ${label} ${done}/${ps.length}</span>`; };
+    const errs=[];
+    if(r.up&&r.up.g==='err'&&r.up.gmsg)errs.push('Drive：'+esc(r.up.gmsg));
+    if(r.up&&r.up.d==='err'&&r.up.dmsg)errs.push('Dropbox：'+esc(r.up.dmsg));
+    const pe=ps.find(p=>p.up&&((p.up.g==='err'&&p.up.gmsg)||(p.up.d==='err'&&p.up.dmsg)));
+    if(pe)errs.push('照片：'+esc(pe.up.gmsg||pe.up.dmsg));
+    const hits=hitsFor.get(r.id)||[];
+    el.innerHTML=`
+      <div class="head">${r.region?`<span class="rbadge ${r.region}">${regionLabel(r.region)}</span>`:''}<div class="no">${esc(r.orderNo)||'(無單號)'}</div></div>
+      <div class="meta">${stamp(new Date(r.createdAt))} · ${r.videoMissing?'影片未存檔':humanSize(r.size)+' · '+codecTag(r.mime)} · ${esc(r.filename)}</div>
+      <div class="badges">
+        ${(ps.length||r.itemCount)?`<span class="badge ok">📦 商品 ${ps.length||r.itemCount} 件</span>`:''}
+        ${nDup?`<span class="badge err">⚠ ${nDup} 件在別張寄件單也出現過</span>`:''}
+        ${r.videoMissing?'<span class="badge err">⚠ 影片未存檔/中斷</span>':''}
+        ${r.corrupt?'<span class="badge err">⚠ 檔案毀損</span>':''}
+        ${r.cleaned?'<span class="badge ok">☁ 本機已清除</span>':''}
+        ${settings.gEnabled&&!r.videoMissing?badge('Drive',r.up&&r.up.g):''}
+        ${settings.dEnabled&&!r.videoMissing?badge('Dropbox'+(r.up&&r.up.d==='done'&&r.up.dverified?'·已驗證':''),r.up&&r.up.d,r.up&&r.up.dprog):''}
+        ${ps.length&&settings.gEnabled?pBadge('Drive','g'):''}
+        ${ps.length&&settings.dEnabled?pBadge('Dropbox','d'):''}
+        ${(!settings.gEnabled&&!settings.dEnabled)?'<span class="badge">本機已存</span>':''}
+      </div>
+      ${hits.length?`<div class="hits">${hits.map(p=>`<button data-act="hit" data-id="${r.id}" data-pid="${esc(p.id)}">#${p.n} ${esc(p.code)} · 影片 ${fmtClock(p.t)}</button>`).join('')}</div>`:''}
+      ${errs.length?`<div class="err-msg">${errs.join('<br>')}</div>`:''}
+      <div class="rec-actions">
+        ${r.videoMissing?'':`<button class="view" data-act="view" data-id="${r.id}">▶ 查看影片</button>`}
+        ${ps.length?`<button class="photos" data-act="photos" data-id="${r.id}">📷 商品照片 ${ps.length}</button>`:''}
+      </div>
+      <div class="rec-actions">
+        ${r.videoMissing?'':`<button data-act="share" data-id="${r.id}">分享/下載</button>`}
+        <button data-act="retry" data-id="${r.id}">重新上傳</button>
+        <button class="del" data-act="del" data-id="${r.id}">刪除</button>
+      </div>`;
+    wrap.appendChild(el);
+  }
+  wrap.querySelectorAll('button[data-act]').forEach(b=>{
+    b.onclick=async()=>{const id=b.dataset.id,act=b.dataset.act;
+      if(act==='view')openPlayer(id);
+      else if(act==='photos')openGallery(id);
+      else if(act==='hit'){ const p=await photoGet(b.dataset.pid); if(p)openPhoto(p); }
+      else if(act==='share')shareRecord(id);
+      else if(act==='retry'){toast('重新上傳中…');uploadRecord(id);}
+      else if(act==='del'){
+        if(uploadingIds.has(id)){ toast('這支影片正在上傳，請等上傳結束再刪除'); return; }
+        const dr=await dbGet(id);
+        let pp=false; try{ pp=(await photosByClip(id)).some(photoPending); }catch(_){}
+        const warn=(dr&&cloudPending(dr))||pp?'⚠ 這筆的影片或商品照片還沒成功上傳到雲端，刪除後就沒有任何備份了！\n\n':'';
+        if(confirm(warn+'刪除這筆紀錄、影片與所有商品照片？此動作無法復原。')){await dbDel(id);refreshHistory();}
+      }
+    };
+  });
+  view.scrollTop=keepScroll;
+}
+let hSearchT=null;
+$('hSearch').addEventListener('input',()=>{ clearTimeout(hSearchT); hSearchT=setTimeout(refreshHistory,250); });
+
+/* ========================================================================
+   TABS
+   ======================================================================== */
+function showTab(which){
+  const cap=which==='capture';
+  $('stage').style.display=cap?'flex':'none';
+  $('historyView').style.display=cap?'none':'block';
+  $('dock').style.display=cap?'flex':'none';
+  $('tabCapture').classList.toggle('active',cap);
+  $('tabHistory').classList.toggle('active',!cap);
+  if(!cap){ if(state!=='idle'&&state!=='done'&&state!=='recording')goIdle(); refreshHistory(); }
+}
+$('tabCapture').onclick=()=>showTab('capture');
+$('tabHistory').onclick=()=>showTab('history');
+$('stage').addEventListener('click',(e)=>{ if(state==='scanning'||state==='recording') tapFocus(e); });
+// if the app is sent to the background mid-recording, stop cleanly so the file finalizes (prevents corrupt files)
+document.addEventListener('visibilitychange',()=>{ if(document.hidden && state==='recording'){ try{ stopRecording(); }catch(_){} } });
+window.addEventListener('pagehide',()=>{ if(state==='recording'){ try{ stopRecording(); }catch(_){} } });
+$('closePlayer').onclick=closePlayer;
+$('playerClose2').onclick=closePlayer;
+$('playerShare').onclick=()=>{ if(playerId)shareRecord(playerId); };
+(function wirePlayer(){
+  const pv=$('playerVideo'), bp=$('bigPlay'), sb=$('seekBar');
+  $('playerBody').addEventListener('click',(e)=>{ if(e.target===bp)return; playerToggle(); });
+  bp.onclick=playerToggle;
+  pv.addEventListener('playing',()=>show(bp,false));
+  pv.addEventListener('play',()=>show(bp,false));
+  pv.addEventListener('pause',()=>show(bp,true));
+  pv.addEventListener('ended',()=>show(bp,true));
+  // jump to an item's moment once the video is ready. MediaRecorder WebM often reports
+  // duration=Infinity — seek far ahead once so the browser works out the real length first.
+  const afterMeta=()=>{
+    if(isFinite(pv.duration))$('durTime').textContent=fmtT(pv.duration);
+    if(playerSeekTo){ const t=Math.max(0,playerSeekTo-1); playerSeekTo=0; try{ pv.currentTime=isFinite(pv.duration)?Math.min(t,Math.max(0,pv.duration-0.2)):t; }catch(_){} }
+  };
+  pv.addEventListener('loadedmetadata',()=>{
+    if(pv.duration===Infinity){ fixingDur=true; try{ pv.currentTime=1e101; }catch(_){ fixingDur=false; afterMeta(); } return; }
+    afterMeta();
+  });
+  pv.addEventListener('durationchange',()=>{ if(fixingDur&&isFinite(pv.duration)){ fixingDur=false; try{ pv.currentTime=0; }catch(_){} afterMeta(); pv.play().catch(()=>{}); } });
+  pv.addEventListener('timeupdate',()=>{ if(pv.duration){ sb.value=Math.round(pv.currentTime/pv.duration*1000); $('curTime').textContent=fmtT(pv.currentTime); } });
+  sb.addEventListener('input',()=>{ if(pv.duration){ pv.currentTime=sb.value/1000*pv.duration; } });
+  pv.addEventListener('error',()=>{ if(!pv.getAttribute('src'))return; show(bp,false); $('playerErr').innerHTML='⚠ 此影片無法播放<br>（檔案可能已毀損，或網路中斷）'; show($('playerErr'),true); });
+})();
+
+/* ========================================================================
+   SETTINGS WIRING
+   ======================================================================== */
+function bindSwitch(el,key,after){ el.onclick=()=>{ settings[key]=!settings[key]; el.classList.toggle('on',settings[key]); saveSet(); if(after)after(); }; el.classList.toggle('on',!!settings[key]); }
+function openDrawer(){
+  $('gClientId').value=settings.gClientId; $('gFolder').value=settings.gFolder;
+  $('dAppKey').value=settings.dAppKey; $('dFolder').value=settings.dFolder;
+  $('itemPrefix').value=settings.itemPrefix||'';
+  $('swItemScan').classList.toggle('on',settings.itemScan);
+  $('swItemQr').classList.toggle('on',settings.itemQrOnly);
+  $('swWatermark').classList.toggle('on',settings.watermark);
+  $('swHQ').classList.toggle('on',settings.hq);
+  $('swBeep').classList.toggle('on',settings.beep);
+  $('swAutoRetry').classList.toggle('on',settings.autoRetry);
+  $('swAutoClean').classList.toggle('on',settings.autoClean);
+  $('swAudio').classList.toggle('on',settings.audio);
+  $('swAutoRec').classList.toggle('on',settings.autoRec);
+  $('swG').classList.toggle('on',settings.gEnabled);
+  $('swD').classList.toggle('on',settings.dEnabled);
+  $('originUrl').textContent=redirectUri();
+  { const vl=$('verLabel'); if(vl)vl.textContent=APP_VERSION; }
+  $('btnConnectG').classList.toggle('linked',!!gAccess);
+  $('btnConnectG').textContent=gAccess?'Google 已連結 ✓':'連結 Google';
+  $('btnConnectD').classList.toggle('linked',!!tokens.dropboxRefresh);
+  $('btnConnectD').textContent=tokens.dropboxRefresh?'Dropbox 已連結 ✓':'連結 Dropbox';
+  $('scrim').style.display='block'; $('drawer').classList.add('open');
+}
+function closeDrawer(){ $('scrim').style.display='none'; $('drawer').classList.remove('open'); }
+$('openSettings').onclick=openDrawer;
+$('closeSettings').onclick=closeDrawer;
+$('scrim').onclick=closeDrawer;
+bindSwitch($('swItemScan'),'itemScan',render);
+bindSwitch($('swItemQr'),'itemQrOnly');
+bindSwitch($('swWatermark'),'watermark');
+bindSwitch($('swHQ'),'hq');
+bindSwitch($('swBeep'),'beep');
+bindSwitch($('swAutoRetry'),'autoRetry',()=>{ if(settings.autoRetry)autoRetryTick(); });
+bindSwitch($('swAutoClean'),'autoClean');
+bindSwitch($('swAudio'),'audio');
+bindSwitch($('swAutoRec'),'autoRec');
+bindSwitch($('swG'),'gEnabled',refreshDots);
+bindSwitch($('swD'),'dEnabled',refreshDots);
+$('copyUrl').onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(redirectUri());toast('已複製網址');};
+$('btnConnectG').onclick=async()=>{
+  settings.gClientId=$('gClientId').value.trim(); settings.gFolder=$('gFolder').value.trim()||MODE.defFolder;
+  settings.gEnabled=true; $('swG').classList.add('on'); saveSet(); initGoogle();
+  try{ await gToken(true); settings.gEnabled=true; saveSet(); toast('Google 已連結'); openDrawer(); }
+  catch(e){ toast('Google 連結失敗：'+(e.message||e)); }
+};
+$('btnConnectD').onclick=()=>{ settings.dAppKey=$('dAppKey').value.trim(); settings.dFolder=$('dFolder').value.trim()||MODE.defFolder; saveSet(); dropboxConnect(); };
+$('btnTestD').onclick=async()=>{
+  if(!tokens.dropboxRefresh){ toast('請先連結 Dropbox'); return; }
+  const btn=$('btnTestD'); const old=btn.textContent; btn.textContent='測試中…';
+  try{
+    const blob=new Blob(['packrec connection test '+new Date().toISOString()],{type:'text/plain'});
+    const res=await dropboxUpload({id:null,filename:'_packrec_test.txt'},blob);
+    try{ await dbxApi('files/delete_v2',{path:res.path}); }catch(_){}
+    toast('✓ 上傳測試成功！網路、設定與檔案比對都正常');
+  }catch(e){ toast('✗ 測試失敗：'+String((e&&e.message)||e)); }
+  finally{ btn.textContent=old; }
+};
+$('saveSettings').onclick=()=>{
+  settings.gClientId=$('gClientId').value.trim();
+  settings.gFolder=$('gFolder').value.trim()||MODE.defFolder;
+  settings.dAppKey=$('dAppKey').value.trim();
+  settings.dFolder=$('dFolder').value.trim()||MODE.defFolder;
+  settings.itemPrefix=$('itemPrefix').value.trim();
+  saveSet(); refreshDots(); closeDrawer(); render(); toast('設定已儲存');
+};
+
+function refreshDots(){
+  const g=$('dotG'), d=$('dotD');
+  g.classList.toggle('on',!!(settings.gEnabled&&settings.gClientId));
+  d.classList.toggle('on',!!(settings.dEnabled&&tokens.dropboxRefresh));
+}
+
+/* if the page was killed mid-recording, the item photos were already saved but the clip record
+   never got written → create a placeholder so they show up in 出貨紀錄 and still get uploaded */
+async function recoverOrphanPhotos(){
+  try{
+    const ps=await photoAll(); if(!ps.length)return;
+    const have=new Set((await dbAll()).map(r=>r.id));
+    const groups=new Map();
+    for(const p of ps){ if(have.has(p.clipId))continue; if(!groups.has(p.clipId))groups.set(p.clipId,[]); groups.get(p.clipId).push(p); }
+    for(const [cid,arr] of groups){
+      const f=arr[0];
+      await dbPut({id:cid,orderNo:f.orderNo,region:f.region||'',itemCount:arr.length,filename:'(錄影中斷，影片未存檔)',mime:'',size:0,createdAt:Math.min(...arr.map(x=>x.createdAt)),local:false,videoMissing:true,up:{g:'idle',d:'idle'}});
+    }
+  }catch(e){ console.warn('recover',e); }
+}
+
+/* ========================================================================
+   BOOT
+   ======================================================================== */
+/* ---------- mode switching ---------- */
+function setupModeUI(){
+  $('modeName').textContent=MODE.name;
+  document.documentElement.classList.toggle('mode-eco',MODE.key==='eco');
+  document.querySelectorAll('#modeBar .mbtn').forEach(b=>{ b.classList.toggle('on',b.dataset.mode===MODE.key); b.onclick=()=>switchMode(b.dataset.mode); });
+  show($('itemSect'),MODE.items);
+  $('hSearch').placeholder=MODE.items?'🔍 搜尋寄件單號 / 商品碼':'🔍 搜尋單號';
+  $('modeNote').innerHTML=`目前模式：<b>${escHtml(MODE.name)}</b><br>以下所有設定（Dropbox、Google、資料夾）只用在這個模式，和另一個模式完全分開。`;
+  const h=$('idleHint');
+  if(h)h.innerHTML=MODE.items
+    ?'<p class="big">蝦皮環保無包裝</p><p>按下方「掃描單號」對準寄件單條碼，錄影中把每件商品的 QR 貼紙對準鏡頭，會自動拍照。</p>'
+    :'<p class="big">一般出貨</p><p>按下方「掃描單號」對準包裹條碼，掃到後就能開始錄影。每支影片會自動用單號命名並上傳到你的雲端。</p>';
+}
+function switchMode(key){
+  if(!MODES[key]||key===MODE.key)return;
+  if(state==='recording'||state==='starting'){ toast('請先按「結束並儲存」再切換模式'); return; }
+  if((uploadingIds.size||retryRunning) && !confirm(`「${MODE.name}」還有影片正在上傳。\n切換後上傳會暫停，切回來會自動從中斷處接著傳。\n\n確定要切換到「${MODES[key].name}」嗎？`))return;
+  goIdle();
+  try{ localStorage.setItem(MODE_KEY,key); }catch(_){}
+  location.replace(location.pathname);   // fresh page = nothing from this mode carries over
+}
+/* how many records of a mode still need uploading — read-only peek, used for the other mode */
+async function modePendingCount(key){
+  const M=MODES[key]; let st={},tk={};
+  try{ st=JSON.parse(localStorage.getItem(M.ns+'.settings')||'{}'); tk=JSON.parse(localStorage.getItem(M.ns+'.tokens')||'{}'); }catch(_){}
+  const gOn=!!(st.gEnabled&&st.gClientId), dOn=!!(st.dEnabled&&tk.dropboxRefresh);
+  if(!gOn&&!dOn)return 0;
+  const d=await new Promise(res=>{ let r; try{ r=indexedDB.open(M.db); }catch(_){ return res(null); } r.onsuccess=()=>res(r.result); r.onerror=()=>res(null); r.onblocked=()=>res(null); });
+  if(!d)return 0;
+  try{
+    if(!d.objectStoreNames.contains('clips'))return 0;
+    const names=['clips','photos'].filter(n=>d.objectStoreNames.contains(n));
+    const tx=d.transaction(names,'readonly');
+    const all=n=>new Promise(res=>{ const q=tx.objectStore(n).getAll(); q.onsuccess=()=>res(q.result||[]); q.onerror=()=>res([]); });
+    const clips=await all('clips'), photos=names.includes('photos')?await all('photos'):[];
+    const pend=x=>x&&x.up&&!x.cleaned&&!x.corrupt&&(x.local||x.blob)&&((gOn&&x.up.g!=='done')||(dOn&&x.up.d!=='done'));
+    const ids=new Set(clips.filter(pend).map(c=>c.id)); photos.filter(pend).forEach(p=>ids.add(p.clipId));
+    return ids.size;
+  }catch(_){ return 0; }
+  finally{ try{d.close();}catch(_){} }
+}
+async function refreshModeCounts(){
+  for(const key of Object.keys(MODES)){
+    let n=0;
+    try{ n=key===MODE.key?(dbReady?(await pendingClips()).length:0):await modePendingCount(key); }catch(_){}
+    const el=$('mcnt-'+key); if(el)el.textContent=n?`${n} 筆未上傳`:'';
+  }
+}
+let dbReady=false;
+
+/* ---------- storage problems: say what is actually wrong ---------- */
+function showStorageWarn(msg,code){
+  const w=$('storageWarn'); if(!w)return;
+  w.innerHTML='⚠ '+escHtml(msg)+'<small>錯誤代碼：'+escHtml(code||'未知')+'（點這裡重新整理）</small>';
+  w.onclick=()=>location.reload();
+  w.classList.remove('hidden');
+}
+async function explainStorageFailure(e){
+  const name=(e&&e.name)||'Unknown';
+  const ua=navigator.userAgent||'';
+  const isIOS=/iPhone|iPad|iPod/.test(ua)||(/Macintosh/.test(ua)&&'ontouchend' in document);
+  let free=null, pct=null;
+  try{ if(navigator.storage&&navigator.storage.estimate){ const {usage,quota}=await navigator.storage.estimate(); if(quota){ free=quota-usage; pct=Math.round(usage/quota*100); } } }catch(_){}
+  let msg;
+  if(name==='BlockedError') msg='這個網頁在其他分頁也開著（舊版本），擋住了更新。請關掉其他開著這個網址的分頁，再重新整理。';
+  else if(name==='QuotaExceededError'||(free!==null&&free<200*1024*1024)) msg='手機儲存空間不足，影片存不進去！請刪除手機裡不需要的照片/影片/App，或到「出貨紀錄」清除已上傳的影片，再重新整理。';
+  else if(isIOS) msg='這支手機無法保存資料（可能是 Safari 私密/無痕模式）。影片和設定都不會被儲存！請改用一般 Safari 分頁開啟。';
+  else msg='這支手機無法保存資料。影片和設定都不會被儲存！請確認：①不是無痕分頁 ②Chrome「網站設定 → Cookie 與網站資料」允許這個網站儲存資料 ③手機還有儲存空間。';
+  showStorageWarn(msg,name+(pct!==null?` · 已用 ${pct}%`:''));
+}
+window.addEventListener('load',()=>{ setTimeout(initGoogle,800); });
+(async function boot(){
+  setupModeUI();
+  let dbOk=true, dbErr=null;
+  try{ await openDB(); }catch(e){ console.error(e); dbOk=false; dbErr=e; }
+  // detect private mode / full storage / broken storage: write a test record and read it back
+  const selfTest=async()=>{ await dbPut({id:'__selftest__',t:Date.now()}); const chk=await dbGet('__selftest__'); await dbDel('__selftest__'); if(!chk)throw new Error('寫入後讀不回來'); };
+  if(dbOk){
+    try{ await selfTest(); }
+    catch(e1){ await new Promise(r=>setTimeout(r,800)); try{ await selfTest(); }catch(e2){ dbOk=false; dbErr=e2; } }
+  }
+  dbReady=dbOk;
+  if(!dbOk){ await explainStorageFailure(dbErr); }
+  // ask the OS to keep this site's stored videos from being auto-evicted
+  try{ if(navigator.storage&&navigator.storage.persist){ await navigator.storage.persist(); } }catch(_){}
+  // warm up the WASM barcode engine on iOS (loads the .wasm now so the first scan is instant)
+  try{
+    if(!('BarcodeDetector' in window) && window.BarcodeDetectionAPI && window.BarcodeDetectionAPI.BarcodeDetector){
+      const d=new window.BarcodeDetectionAPI.BarcodeDetector({formats:['qr_code','code_128']});
+      const c=document.createElement('canvas'); c.width=8; c.height=8;
+      d.detect(c).catch(()=>{});
+    }
+  }catch(_){}
+  await dropboxHandleRedirect();
+  refreshDots();
+  render();
+  setStatus('就緒');
+  checkStorage();
+  if(dbOk){ await migrateLegacyBlobs(); await recoverOrphanPhotos(); }
+  startAutoRetry();
+  window.addEventListener('online', autoRetryTick);
+  refreshModeCounts(); setInterval(refreshModeCounts,60000);
+  if(location.protocol!=='https:'&&location.hostname!=='localhost'){
+    setStatus('⚠ 需要 HTTPS 才能用相機與上傳');
+  }
+})();
+</script>
+</body>
+</html>
