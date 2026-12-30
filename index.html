@@ -248,6 +248,9 @@ if(m==='eco')document.documentElement.classList.add('mode-eco');}catch(e){}})();
   .mbtn:not(.on) .mcnt{color:var(--warn)}
   .mode-note{background:var(--panel);border:2px solid var(--scan-deep);border-radius:12px;padding:12px 14px;margin-bottom:18px;font-size:13px;line-height:1.6}
   .mode-note b{color:var(--scan)}
+  .scanned.dup .lbl{color:var(--rec);font-size:13px;font-weight:800;letter-spacing:1px}
+  .scanned.dup .no{border-color:var(--rec);color:#ff8b82}
+  .scanned .prev{margin-top:6px;font-size:13px;font-weight:700;color:#ff8b82;background:rgba(0,0,0,.55);border-radius:8px;padding:6px 10px}
   .hidden{display:none !important}
   #storageWarn{background:var(--rec);color:#fff;font-size:13px;font-weight:700;line-height:1.5;padding:12px 16px;text-align:center;cursor:pointer}
   #storageWarn small{display:block;font-weight:500;opacity:.85;margin-top:4px;font-family:var(--mono)}
@@ -300,6 +303,7 @@ if(m==='eco')document.documentElement.classList.add('mode-eco');}catch(e){}})();
     <div class="scanned hidden" id="scannedChip">
       <div class="lbl">已掃到單號</div>
       <div class="no" id="scannedNo">—</div>
+      <div class="prev hidden" id="scannedPrev"></div>
     </div>
   </div>
 
@@ -459,7 +463,7 @@ if(m==='eco')document.documentElement.classList.add('mode-eco');}catch(e){}})();
 <script src="https://accounts.google.com/gsi/client" async></script>
 <script>
 "use strict";
-const APP_VERSION='雙模式 2026-12-22b';
+const APP_VERSION='雙模式 2026-12-30b';
 /* =========================================================================
    TWO MODES, FULLY SEPARATE
    Each mode has its OWN settings, Dropbox/Google login, database and records.
@@ -627,6 +631,8 @@ let chunks=[];
 let recStart=0,recTimer=null;
 let currentOrder='';
 let recOrder='';
+let dupPrev=null;         // {last, count} when the scanned number was already recorded in this mode
+let recRepeat=1;          // 1 = first recording of this number, 2 = second, …
 let camGen=0;             // bumps whenever a camera request is superseded (cancel / new scan)
 let drawRAF=null;         // watermark canvas loop
 let recordStream=null;    // stream fed to MediaRecorder (may be the canvas stream)
@@ -651,6 +657,11 @@ function render(){
   show($('idleHint'), state==='idle');
   show($('reticle'), state==='scanning');
   show($('scannedChip'), state==='scanned');
+  { const chip=$('scannedChip'), dup=state==='scanned'&&!!dupPrev;
+    chip.classList.toggle('dup',dup);
+    chip.querySelector('.lbl').textContent=dup?'⚠ 這張已經錄過！':'已掃到單號';
+    show($('scannedPrev'),dup);
+    if(dup)$('scannedPrev').textContent=`上次：${fmtWhen(dupPrev.last.createdAt)}`+(dupPrev.count>1?`（共 ${dupPrev.count} 次）`:''); }
   show($('recBadge'), state==='recording');
   show($('orderTag'), state==='recording');
   const rg=state==='recording'?recRegion:currentRegion;
@@ -669,6 +680,11 @@ function render(){
     c.appendChild(mk('取消','ghost',stopAll,'✕'));
     const t=mk(torchOn?'關燈':'補光','ghost',toggleTorch,'💡'); t.style.flex='0 0 30%'; c.appendChild(t);
     const man=mk('手動','ghost',manualEntry,'⌨'); man.style.flex='0 0 30%'; c.appendChild(man);
+  }else if(state==='scanned'&&dupPrev){
+    c.appendChild(mk('重掃','primary',()=>{currentOrder='';currentRegion='';dupPrev=null;startScan();},'↻'));
+    if(!dupPrev.last.videoMissing){ const v=mk('看上次','ghost',()=>openPlayer(dupPrev.last.id),'▶'); v.style.flex='0 0 30%'; v.style.padding='16px 6px'; v.style.whiteSpace='nowrap'; c.appendChild(v); }
+    const again=mk('再錄','ghost',()=>{ if(confirm(`${MODE.docWord} ${currentOrder} 已在 ${fmtWhen(dupPrev.last.createdAt)} 錄過。\n確定要再錄一次嗎？（會另存成新的一筆，不會覆蓋舊的）`))startRecording(); },'●');
+    again.style.flex='0 0 26%'; again.style.padding='16px 6px'; again.style.whiteSpace='nowrap'; again.style.color='var(--rec)'; c.appendChild(again);
   }else if(state==='scanned'){
     c.appendChild(mk('重掃','ghost',()=>{currentOrder='';currentRegion='';startScan();},'↻'));
     c.appendChild(mk('開始錄影','rec',startRecording,'●'));
@@ -676,6 +692,7 @@ function render(){
     const b=mk('啟動相機…','rec',()=>{},'●'); b.disabled=true; c.appendChild(b);
   }else if(state==='recording'){
     c.appendChild(mk('結束並儲存','rec',stopRecording,'■'));
+    const t=mk(torchOn?'關燈':'補光','ghost',toggleTorch,'💡'); t.style.flex='0 0 32%'; c.appendChild(t);
   }else if(state==='done'){
     c.appendChild(mk('下一筆','primary',()=>{goIdle();if(settings.autoRec)startScan();},'＋'));
     const sh=mk('分享/下載','ghost',()=>shareLast(),'⤴'); sh.style.flex='0 0 42%'; c.appendChild(sh);
@@ -943,7 +960,22 @@ function detectRegion(text){
   const s=keys(settings.regionSKeys).some(k=>t.includes(k));
   return n&&!s?'N':s&&!n?'S':'';
 }
-function afterOrderScanned(){
+const normOrder=o=>String(o||'').trim().toUpperCase();
+async function findSameOrder(order){
+  if(!dbReady)return [];
+  try{ const k=normOrder(order); return (await dbAll()).filter(r=>r.id!=='__selftest__'&&normOrder(r.orderNo)===k); }catch(_){ return []; }
+}
+function fmtWhen(t){ const d=new Date(t); return `${pad(d.getMonth()+1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+async function afterOrderScanned(){
+  const same=await findSameOrder(currentOrder);
+  if(state!=='scanning'&&state!=='scanned')return;            // cancelled meanwhile
+  dupPrev=same.length?{last:same[0],count:same.length}:null;    // dbAll is newest-first
+  if(dupPrev){
+    state='scanned'; render();
+    itemBeep(true); if(navigator.vibrate)navigator.vibrate([150,80,150,80,150]);
+    setStatus(`⚠ ${MODE.docWord} <b>${escHtml(currentOrder)}</b> 已經錄過 ${dupPrev.count} 次，請確認是不是刷到同一張`);
+    return;                                                      // never auto-record a repeat
+  }
   currentRegion=settings.regionMode?detectRegion(currentOrder):'';
   state='scanned'; render();
   if(settings.regionMode&&!currentRegion) setStatus(`${MODE.docWord} <b>${escHtml(currentOrder)}</b> ✓　請選擇<b>北區／南區</b>`);
@@ -1019,7 +1051,7 @@ async function itemLoop(){
       if(itemDown.height!==dh)itemDown.height=dh;
       itemDownCtx.drawImage(preview,0,0,dw,dh);
       const codes=itemDetector?await itemDetector.detect(itemDown):zxDecodeCanvas(itemDown);
-      for(const c of (codes||[])){ if(!itemScanOn||state!=='recording')break; onItemCode(c); }
+      for(const c of (codes||[])){ if(!itemScanOn||state!=='recording')break; onItemCode(c,vw/dw,vh/dh); }
     }catch(_){}
     itemBusy=false;
   }
@@ -1033,7 +1065,7 @@ function itemAccepted(code,format){
   if(pre.length && !pre.some(p=>code.startsWith(p)))return false;
   return true;
 }
-function onItemCode(c){
+function onItemCode(c,sx,sy){
   const code=String((c&&c.rawValue)||'').trim();
   if(!itemAccepted(code,c&&c.format))return;
   if(sessionCodes.has(code)){
@@ -1042,14 +1074,67 @@ function onItemCode(c){
     return;
   }
   sessionCodes.add(code);
-  const p=captureItem(code); itemSaves.push(p);
+  const b=c&&c.boundingBox;
+  const box=(b&&b.width>0)?{x:b.x*(sx||1),y:b.y*(sy||1),w:b.width*(sx||1),h:b.height*(sy||1)}:null;
+  const p=captureItem(code,box); itemSaves.push(p);
 }
-function grabFrame(){
+function grabFrame(into){
   const vw=preview.videoWidth, vh=preview.videoHeight; if(!vw||!vh)return null;
   const sc=Math.min(1,1920/Math.max(vw,vh));
-  const c=document.createElement('canvas'); c.width=Math.round(vw*sc); c.height=Math.round(vh*sc);
-  c.getContext('2d').drawImage(preview,0,0,c.width,c.height);
+  const c=into||document.createElement('canvas');
+  const w=Math.round(vw*sc), h=Math.round(vh*sc);
+  if(c.width!==w)c.width=w; if(c.height!==h)c.height=h;
+  c.getContext('2d').drawImage(preview,0,0,w,h);
   return c;
+}
+/* ---- pick the sharpest frame ----
+   A video frame of a hand-held sticker is often motion-blurred. Grab a short burst (~0.45s)
+   and keep the frame whose QR area has the most fine detail (variance of the Laplacian). */
+const BURST=6;
+const sharpCv=document.createElement('canvas');
+const sharpCtx=sharpCv.getContext('2d',{willReadFrequently:true});
+function nextVideoFrame(){
+  return new Promise(res=>{
+    setTimeout(()=>{
+      if(preview.requestVideoFrameCallback){
+        let done=false; const t=setTimeout(()=>{ done=true; res(); },120);
+        preview.requestVideoFrameCallback(()=>{ if(!done){ clearTimeout(t); res(); } });
+      }else res();
+    },60);
+  });
+}
+function sharpness(c,box){
+  const W=c.width, H=c.height;
+  let x,y,w,h;
+  if(box){ const m=0.25; x=box.x-box.w*m; y=box.y-box.h*m; w=box.w*(1+2*m); h=box.h*(1+2*m); }
+  else{ w=W*0.6; h=H*0.6; x=(W-w)/2; y=(H-h)/2; }
+  x=Math.max(0,x); y=Math.max(0,y); w=Math.min(W-x,w); h=Math.min(H-y,h);
+  if(w<8||h<8)return 0;
+  const sc=Math.min(1,256/Math.max(w,h));
+  const tw=Math.max(8,Math.round(w*sc)), th=Math.max(8,Math.round(h*sc));
+  sharpCv.width=tw; sharpCv.height=th;
+  sharpCtx.drawImage(c,x,y,w,h,0,0,tw,th);
+  const d=sharpCtx.getImageData(0,0,tw,th).data, g=new Float32Array(tw*th);
+  for(let i=0,j=0;i<g.length;i++,j+=4)g[i]=d[j]*0.299+d[j+1]*0.587+d[j+2]*0.114;
+  let s1=0,s2=0,n=0;
+  for(let yy=1;yy<th-1;yy++)for(let xx=1;xx<tw-1;xx++){
+    const i=yy*tw+xx, l=4*g[i]-g[i-1]-g[i+1]-g[i-tw]-g[i+tw];
+    s1+=l; s2+=l*l; n++;
+  }
+  return n?s2/n-(s1/n)*(s1/n):0;
+}
+async function grabSharpest(box){
+  let best=null, bestScore=-1, spare=null, tries=0;
+  for(let k=0;k<BURST;k++){
+    if(k)await nextVideoFrame();
+    if(state!=='recording'&&k>0)break;
+    const c=grabFrame(spare); if(!c)continue;
+    tries++;
+    const sc=sharpness(c,box);
+    if(sc>bestScore){ spare=best; best=c; bestScore=sc; }   // keep the winner, reuse the loser's canvas
+    else spare=c;
+  }
+  return best?{frame:best,score:bestScore,tries}:null;
 }
 function stampPhoto(c,lines,dup){
   const x=c.getContext('2d'), W=c.width, H=c.height;
@@ -1080,12 +1165,13 @@ function renderItemFeed(){
     list.appendChild(d);
   });
 }
-async function captureItem(code){
+async function captureItem(code,box){
   const at=Date.now();
   const n=sessionItems.length+1;
   const item={code,n,at,t:Math.max(0,(at-recStart)/1000),pid:null,dup:null,err:null};
   sessionItems.push(item);
-  const frame=grabFrame();                      // grab the frame FIRST, before anything async
+  const shot=await grabSharpest(box);           // burst right away; keep the sharpest frame
+  const frame=shot&&shot.frame;
   // was this item already photographed in another 寄件單? (e.g. dropped in the wrong region box)
   try{
     const prev=(await photosByCode(code)).filter(p=>p.clipId!==recSessionId);
@@ -1110,7 +1196,7 @@ async function captureItem(code){
   const rp=regionLabel(recRegion)?regionLabel(recRegion)+'_':'';
   const meta={id:pid,clipId:recSessionId,orderNo:recOrder,region:recRegion,code,n,t:item.t,createdAt:at,
     filename:`${rp}${sanitize(recOrder)}_${recDt}_${String(n).padStart(3,'0')}_${sanitize(code).slice(0,40)}.jpg`,
-    mime:'image/jpeg',size:blob.size,local:true,dupOf:item.dup||null,up:{g:'idle',d:'idle'}};
+    mime:'image/jpeg',size:blob.size,w:frame.width,h:frame.height,local:true,dupOf:item.dup||null,up:{g:'idle',d:'idle'}};
   try{ await savePhoto(meta,blob); item.pid=pid; }
   catch(e){ console.error('photo save',e); item.err='存檔失敗'; item.blob=blob; item.filename=meta.filename; }
   renderItemFeed();
@@ -1142,6 +1228,7 @@ async function startRecording(){
   if(settings.regionMode&&!currentRegion){ toast('請先選擇北區或南區'); return; }
   initAudio();
   recOrder=currentOrder; recRegion=settings.regionMode?currentRegion:'';
+  recRepeat=dupPrev?dupPrev.count+1:1; dupPrev=null;
   sessionItems=[]; sessionCodes=new Set(); itemSaves=[]; lastItemShow=null;
   state='starting'; render();
   const gen=++camGen;
@@ -1217,7 +1304,9 @@ async function startRecording(){
     state='recording';
     $('orderTag').textContent=currentOrder;
     tick(); recTimer=setInterval(tick,500);
-    render(); setStatus(settings.itemScan?'錄影中… 把每件商品的 QR 貼紙對準鏡頭，會自動拍照':'錄影中… 結束後會自動上傳');
+    torchOn=false;
+    const camRes=`${preview.videoWidth}×${preview.videoHeight}`;
+    render(); setStatus(settings.itemScan?`錄影中… 商品 QR 貼紙對準鏡頭、<b>停住到「嗶嗶」再移開</b>（相機 ${camRes}）`:'錄影中… 結束後會自動上傳');
     startItemScan();
     if(navigator.vibrate)navigator.vibrate(40);
   }catch(e){ if(gen===camGen)handleCamError(e); }
@@ -1278,9 +1367,9 @@ async function finishRecording(mime){
   const dt=recDt||`${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
   const orderNo=recOrder||currentOrder;
   const rp=regionLabel(recRegion)?regionLabel(recRegion)+'_':'';
-  const filename=rp+sanitize(orderNo)+'_'+dt+'.'+ext;
+  const filename=rp+sanitize(orderNo)+'_'+dt+(recRepeat>1?'_'+recRepeat:'')+'.'+ext;   // repeat → _2, _3 so it never overwrites
   const savedItems=sessionItems.filter(i=>i.pid).length;
-  const rec={id:recSessionId||('c_'+Date.now()),orderNo,region:recRegion,itemCount:sessionItems.length,filename,mime,size:blob.size,createdAt:recStart||now.getTime(),local:true,up:{g:'idle',d:'idle'}};
+  const rec={id:recSessionId||('c_'+Date.now()),orderNo,region:recRegion,repeat:recRepeat,itemCount:sessionItems.length,filename,mime,size:blob.size,createdAt:recStart||now.getTime(),local:true,up:{g:'idle',d:'idle'}};
   lastSavedId=rec.id;
   let saveErr=null;
   if(!blob.size)saveErr=new Error('錄影沒有內容');
@@ -1431,7 +1520,7 @@ async function openPhoto(p){
   if(pvURL){ try{URL.revokeObjectURL(pvURL);}catch(_){} pvURL=null; }
   img.removeAttribute('src');
   $('pvTitle').textContent=`${regionLabel(p.region)?regionLabel(p.region)+' ':''}${p.orderNo||''}`;
-  $('pvCap').innerHTML=`商品 #${p.n}　<b>${escHtml(p.code)}</b><br>${stamp(new Date(p.createdAt))}　影片 ${fmtClock(p.t)}${p.dupOf?`<br><span class="w">⚠ 這件商品也在寄件單 ${escHtml(p.dupOf)} 拍過（可能放錯箱）</span>`:''}`;
+  $('pvCap').innerHTML=`商品 #${p.n}　<b>${escHtml(p.code)}</b><br>${stamp(new Date(p.createdAt))}　影片 ${fmtClock(p.t)}${p.w?`　照片 ${p.w}×${p.h}${Math.max(p.w,p.h)<1280?' <span class="w">（相機畫質偏低）</span>':''}`:''}${p.dupOf?`<br><span class="w">⚠ 這件商品也在寄件單 ${escHtml(p.dupOf)} 拍過（可能放錯箱）</span>`:''}`;
   let clip=null; try{ clip=await dbGet(p.clipId); }catch(_){}
   $('pvVideo').disabled=!clip||!!clip.videoMissing;
   $('pvVideo').style.opacity=$('pvVideo').disabled?.4:1;
@@ -1463,7 +1552,7 @@ function goIdle(){
   stopScanEngine();
   releaseCamera();
   canvas.style.display='none'; preview.style.display='none';
-  currentOrder=''; currentRegion=''; state='idle'; render(); setStatus('就緒');
+  currentOrder=''; currentRegion=''; dupPrev=null; state='idle'; render(); setStatus('就緒');
 }
 function stopAll(){ goIdle(); }
 function handleCamError(e){
@@ -2014,6 +2103,7 @@ async function renderHistory(){
   wrap.innerHTML='';
   const esc=escHtml;
   const photoPend=id=>(byClip.get(id)||[]).some(photoPending);
+  const orderCount=new Map(); all.forEach(r=>{ const k=normOrder(r.orderNo); orderCount.set(k,(orderCount.get(k)||0)+1); });
   const isProblem=r=>cloudPending(r)||r.corrupt||r.videoMissing||photoPend(r.id);
   const problemCount=all.filter(isProblem).length;
   const nN=all.filter(r=>r.region==='N').length, nS=all.filter(r=>r.region==='S').length;
@@ -2084,6 +2174,7 @@ async function renderHistory(){
       <div class="head">${r.region?`<span class="rbadge ${r.region}">${regionLabel(r.region)}</span>`:''}<div class="no">${esc(r.orderNo)||'(無單號)'}</div></div>
       <div class="meta">${stamp(new Date(r.createdAt))} · ${r.videoMissing?'影片未存檔':humanSize(r.size)+' · '+codecTag(r.mime)} · ${esc(r.filename)}</div>
       <div class="badges">
+        ${orderCount.get(normOrder(r.orderNo))>1?`<span class="badge err">🔁 同單號共 ${orderCount.get(normOrder(r.orderNo))} 筆${r.repeat>1?'・第 '+r.repeat+' 次':''}</span>`:''}
         ${(ps.length||r.itemCount)?`<span class="badge ok">📦 商品 ${ps.length||r.itemCount} 件</span>`:''}
         ${nDup?`<span class="badge err">⚠ ${nDup} 件在別張寄件單也出現過</span>`:''}
         ${r.videoMissing?'<span class="badge err">⚠ 影片未存檔/中斷</span>':''}
